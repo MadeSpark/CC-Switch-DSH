@@ -29,8 +29,10 @@ export function useProxyStatusQuery() {
   return useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // 运行时 2s 一次看活跃连接；停着时也慢速看一眼——进出路由模式、开 DSH 中转、自启动自愈
+    // 都会在后端把服务拉起来，只按「运行中才轮询」会把一次 running:false 永久钉在缓存里，
+    // 侧栏就挂着「需要处理」红点（见 useSidebarStatus）。
+    refetchInterval: (query) => (query.state.data?.running ? 2000 : 5000),
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });

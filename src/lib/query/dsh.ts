@@ -5,6 +5,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { dshApi, type DshRelayStatus } from "@/lib/api/dsh";
+import { proxyKeys } from "./proxy";
 
 export const dshKeys = {
   all: ["dsh"] as const,
@@ -50,6 +51,10 @@ function applyRelayStatus(
   status: DshRelayStatus,
 ): void {
   queryClient.setQueryData(dshKeys.relayStatus, status);
+  // 开中转时后端会顺手把本地路由服务拉起来（attach → ensure_running），关掉也不会停它：
+  // 侧栏的「需要处理」红点只看 proxyStatus，不在这里刷新的话一次 running:false 会一直挂着，
+  // 明明在路由模式，左栏却只剩一个红点。
+  void queryClient.invalidateQueries({ queryKey: proxyKeys.status });
   // 两个开关同时写进 settings.json，让设置查询过期以免别处读到旧值
   void queryClient.invalidateQueries({ queryKey: ["settings"] });
   // 开/关中转会改写各 provider 的 baseURL，列表里的地址必须跟着刷新
