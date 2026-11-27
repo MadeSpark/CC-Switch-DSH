@@ -294,6 +294,7 @@ describe("SessionManagerPage", () => {
         hermes: false,
         pi: false,
         "deepseek-harness": false,
+        "trae-cn": false,
         mcode: false,
       },
     });

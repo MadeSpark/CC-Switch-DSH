@@ -1320,6 +1320,74 @@
       "templateRestored": "已写回 ~/.pi/agent/prompts/{{slug}}.md"
     }
   },
+  "traeCn": {
+    "subtitle": "自定义 API 模型：直连 / 路由 / 聚合",
+    "apply": "应用到 Trae",
+    "providers": "供应商",
+    "addProvider": "添加供应商",
+    "empty": "还没有供应商，先添加一个。",
+    "appliedTitle": "CC Switch 写进 Trae 的模型",
+    "appliedCount": "已写入 {{count}} 个模型",
+    "lastApplied": "上次应用 {{time}}",
+    "dirtyHint": "配置有改动，点右上角「应用到 Trae」后才会在 Trae 里生效。",
+    "restartHint": "写完后请在 Trae CN 里重新打开模型选择器（必要时重启 Trae）才能看到新模型。",
+    "clear": "全部移除",
+    "clearTitle": "从 Trae 移除全部模型",
+    "clearMessage": "会删除 CC Switch 之前写进 Trae 的所有自定义模型（不影响你自己手动加的模型）。",
+    "deleteTitle": "删除供应商",
+    "deleteMessage": "删除「{{name}}」？已写入 Trae 的模型需要重新应用才会清理。",
+    "applied": {
+      "pendingId": "待 Trae 回写 ID"
+    },
+    "auth": {
+      "notSignedIn": "读不到 Trae CN 的登录态",
+      "hint": "请先打开 Trae CN 并完成登录，CC Switch 会复用它的登录态调用官方接口。",
+      "expires": "登录态到期 {{time}}"
+    },
+    "mode": {
+      "label": "连接模式",
+      "direct": "直连",
+      "route": "路由",
+      "aggregate": "聚合",
+      "directHint": "Trae 直接请求供应商地址，这个模式不统计用量。",
+      "routeHint": "Trae 的请求发到 CC Switch 本机代理，由它转发到选定的供应商并统计用量。",
+      "aggregateHint": "所有供应商的模型一次全部出现在 Trae 里，显示为「模型(供应商)」；请求经本机代理转发并统计用量。"
+    },
+    "route": {
+      "pickProvider": "当前路由到的供应商",
+      "activeHint": "Trae 的请求会发到 CC Switch 本机代理，由它转发到 {{name}} 并统计用量。"
+    },
+    "report": {
+      "added": "新增 {{count}}",
+      "updated": "更新 {{count}}",
+      "deleted": "删除 {{count}}",
+      "unchanged": "未变 {{count}}"
+    },
+    "toast": {
+      "saved": "供应商已保存",
+      "applied": "已写入 Trae",
+      "cleared": "已从 Trae 移除 {{count}} 个模型"
+    },
+    "form": {
+      "createTitle": "添加供应商",
+      "editTitle": "编辑供应商",
+      "name": "供应商名称",
+      "id": "供应商 ID",
+      "idRequired": "请填写供应商 ID",
+      "baseUrl": "Base URL",
+      "baseUrlHint": "填到 /v1 即可；已带 /chat/completions 也可以。路由与聚合模式由 CC Switch 接上，直连模式用这个地址。",
+      "apiKey": "API Key",
+      "models": "模型",
+      "addModel": "添加模型",
+      "modelsRequired": "至少填一个模型 ID",
+      "modelId": "模型 ID（发送给上游的名字）",
+      "modelName": "在 Trae 里显示的名字（可留空）",
+      "contextWindow": "最大上下文（留空＝Trae 默认）",
+      "maxOutput": "最大输出（留空＝Trae 默认）",
+      "reasoningParam": "思考等级参数名",
+      "reasoningEfforts": "思考等级（逗号分隔，留空＝不声明）"
+    }
+  },
   "deepseekHarness": {
     "providerKey": "Provider Key",
     "providerKeyRequired": "请填写 Provider Key",

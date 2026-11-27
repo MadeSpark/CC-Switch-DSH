@@ -1768,6 +1768,15 @@ pub fn run() {
             commands::dsh_relay_status,
             commands::dsh_set_relay,
             commands::dsh_set_restore_on_exit,
+            // Trae CN 自定义模型
+            commands::trae_cn_state,
+            commands::trae_cn_list_providers,
+            commands::trae_cn_save_provider,
+            commands::trae_cn_delete_provider,
+            commands::trae_cn_set_mode,
+            commands::trae_cn_apply,
+            commands::trae_cn_clear,
+            commands::trae_cn_probe_auth,
             commands::get_opencode_live_provider_ids,
             // OpenClaw specific
             commands::import_openclaw_providers_from_live,

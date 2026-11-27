@@ -10,4 +10,5 @@ export type AppId =
   | "hermes"
   | "pi"
   | "deepseek-harness"
+  | "trae-cn"
   | "mcode";

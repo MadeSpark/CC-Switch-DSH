@@ -15,6 +15,7 @@ export const APP_DISPLAY_NAME: Record<AppId, string> = {
   hermes: "Hermes",
   pi: "Pi",
   "deepseek-harness": "DeepSeek Harness",
+  "trae-cn": "Trae CN",
   mcode: "MiniMax Code",
 };
 
@@ -29,6 +30,7 @@ const APP_ICON_NAME: Record<AppId, string> = {
   hermes: "hermes",
   pi: "pi",
   "deepseek-harness": "deepseek",
+  "trae-cn": "bytedance",
   mcode: "minimax",
 };
 

@@ -1320,6 +1320,74 @@
       "templateRestored": "Wrote ~/.pi/agent/prompts/{{slug}}.md back"
     }
   },
+  "traeCn": {
+    "subtitle": "Custom API models: direct / route / aggregate",
+    "apply": "Apply to Trae",
+    "providers": "Providers",
+    "addProvider": "Add provider",
+    "empty": "No providers yet. Add one first.",
+    "appliedTitle": "Models CC Switch wrote to Trae",
+    "appliedCount": "{{count}} models applied",
+    "lastApplied": "Last applied {{time}}",
+    "dirtyHint": "You have unsaved changes. Click \"Apply to Trae\" in the top right to make them effective in Trae.",
+    "restartHint": "Reopen the model picker in Trae CN (restart Trae if needed) to see the new models.",
+    "clear": "Remove all",
+    "clearTitle": "Remove all models from Trae",
+    "clearMessage": "Deletes every custom model CC Switch wrote to Trae. Models you added manually are untouched.",
+    "deleteTitle": "Delete provider",
+    "deleteMessage": "Delete \"{{name}}\"? Models already written to Trae are cleaned up the next time you apply.",
+    "applied": {
+      "pendingId": "Waiting for Trae to report ID"
+    },
+    "auth": {
+      "notSignedIn": "Cannot read the Trae CN session",
+      "hint": "Open Trae CN and sign in first. CC Switch reuses that session to call the official API.",
+      "expires": "Session expires {{time}}"
+    },
+    "mode": {
+      "label": "Connection mode",
+      "direct": "Direct",
+      "route": "Route",
+      "aggregate": "Aggregate",
+      "directHint": "Trae calls the provider URL directly. Usage is not logged in this mode.",
+      "routeHint": "Trae talks to the local CC Switch proxy, which forwards to the selected provider and records usage.",
+      "aggregateHint": "Every provider's models show up in Trae at once as \"model (provider)\". Requests go through the local proxy and are logged."
+    },
+    "route": {
+      "pickProvider": "This route's provider",
+      "activeHint": "Trae requests go to the local CC Switch proxy, which forwards them to {{name}} and records usage."
+    },
+    "report": {
+      "added": "Added {{count}}",
+      "updated": "Updated {{count}}",
+      "deleted": "Deleted {{count}}",
+      "unchanged": "Unchanged {{count}}"
+    },
+    "toast": {
+      "saved": "Provider saved",
+      "applied": "Written to Trae",
+      "cleared": "Removed {{count}} models from Trae"
+    },
+    "form": {
+      "createTitle": "Add provider",
+      "editTitle": "Edit provider",
+      "name": "Provider name",
+      "id": "Provider ID",
+      "idRequired": "Provider ID is required",
+      "baseUrl": "Base URL",
+      "baseUrlHint": "A URL up to /v1 works; one ending in /chat/completions works too. Route and aggregate modes are handled by CC Switch; direct mode uses this URL.",
+      "apiKey": "API Key",
+      "models": "Models",
+      "addModel": "Add model",
+      "modelsRequired": "Add at least one model ID",
+      "modelId": "Model ID (sent upstream)",
+      "modelName": "Name shown in Trae (optional)",
+      "contextWindow": "Max context (empty = Trae default)",
+      "maxOutput": "Max output (empty = Trae default)",
+      "reasoningParam": "Reasoning parameter name",
+      "reasoningEfforts": "Reasoning levels (comma separated, empty = don't declare)"
+    }
+  },
   "deepseekHarness": {
     "providerKey": "Provider Key",
     "providerKeyRequired": "Provider Key is required",

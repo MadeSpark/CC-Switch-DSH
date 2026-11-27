@@ -75,6 +75,7 @@ const createDefaultProviders = (): ProvidersByApp => ({
   hermes: {},
   pi: {},
   "deepseek-harness": {},
+  "trae-cn": {},
   mcode: {},
 });
 
@@ -89,6 +90,7 @@ const createDefaultCurrent = (): CurrentProviderState => ({
   hermes: "",
   pi: "",
   "deepseek-harness": "",
+  "trae-cn": "",
   mcode: "",
 });
 
@@ -206,6 +208,7 @@ let mcpConfigs: McpConfigState = {
   hermes: {},
   pi: {},
   "deepseek-harness": {},
+  "trae-cn": {},
   mcode: {},
 };
 
@@ -335,6 +338,7 @@ export const resetProviderState = () => {
     hermes: {},
     pi: {},
     "deepseek-harness": {},
+    "trae-cn": {},
     mcode: {},
   };
 };

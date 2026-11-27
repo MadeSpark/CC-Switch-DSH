@@ -27,6 +27,7 @@ export const APP_IDS: AppId[] = [
   "hermes",
   "pi",
   "deepseek-harness",
+  "trae-cn",
   "mcode",
 ];
 
@@ -41,13 +42,14 @@ export const DEFAULT_VISIBLE_APPS: VisibleApps = {
   hermes: true,
   pi: true,
   "deepseek-harness": true,
+  "trae-cn": true,
   mcode: true,
 };
 
 /** App IDs shown in Skills panels. */
 export type SkillsAppId = Exclude<
   AppId,
-  "claude-desktop" | "openclaw" | "deepseek-harness"
+  "claude-desktop" | "openclaw" | "deepseek-harness" | "trae-cn"
 >;
 export const SKILLS_APP_IDS: SkillsAppId[] = [
   "claude",
@@ -140,7 +142,7 @@ export function usesEditorView(appId: AppId): boolean {
 /** Claude Desktop、OpenClaw 不由 CC Switch 管理 MCP；Pi 1.0 起内置 MCP（`~/.pi/agent/mcp.json`） */
 export type McpAppId = Exclude<
   AppId,
-  "claude-desktop" | "openclaw" | "deepseek-harness"
+  "claude-desktop" | "openclaw" | "deepseek-harness" | "trae-cn"
 >;
 export const MCP_APP_IDS: McpAppId[] = [
   "claude",
@@ -272,6 +274,21 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-sky-500/10 ring-1 ring-sky-500/20 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400",
     badgeClass:
       "bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 border-0 gap-1.5",
+  },
+  "trae-cn": {
+    label: "Trae CN",
+    icon: (
+      <ProviderIcon
+        icon="bytedance"
+        name="Trae CN"
+        size={14}
+        showFallback={false}
+      />
+    ),
+    activeClass:
+      "bg-teal-500/10 ring-1 ring-teal-500/20 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400",
+    badgeClass:
+      "bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 border-0 gap-1.5",
   },
 };
 

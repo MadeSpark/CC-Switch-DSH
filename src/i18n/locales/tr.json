@@ -4876,6 +4876,74 @@
       "refreshAria": "{{login}} için kotayı yenileyin"
     }
   },
+  "traeCn": {
+    "subtitle": "Özel API modelleri: doğrudan / yönlendirme / birleşik",
+    "apply": "Trae'ye uygula",
+    "providers": "Sağlayıcılar",
+    "addProvider": "Sağlayıcı ekle",
+    "empty": "Henüz sağlayıcı yok. Önce bir tane ekleyin.",
+    "appliedTitle": "CC Switch'in Trae'ye yazdığı modeller",
+    "appliedCount": "{{count}} model yazıldı",
+    "lastApplied": "Son uygulama {{time}}",
+    "dirtyHint": "Değişiklikler var. Trae'de geçerli olması için sağ üstteki \"Trae'ye uygula\"ya tıklayın.",
+    "restartHint": "Yazdıktan sonra yeni modelleri görmek için Trae CN'de model seçiciyi yeniden açın (gerekirse Trae'yi yeniden başlatın).",
+    "clear": "Tümünü kaldır",
+    "clearTitle": "Tüm modelleri Trae'den kaldır",
+    "clearMessage": "CC Switch'in Trae'ye yazdığı tüm özel modeller silinir (elle ekledikleriniz etkilenmez).",
+    "deleteTitle": "Sağlayıcıyı sil",
+    "deleteMessage": "\"{{name}}\" silinsin mi? Trae'ye yazılmış modeller bir sonraki uygulamada temizlenir.",
+    "applied": {
+      "pendingId": "Trae'nin kimlik bildirmesi bekleniyor"
+    },
+    "auth": {
+      "notSignedIn": "Trae CN oturumu okunamıyor",
+      "hint": "Önce Trae CN'i açıp oturum açın. CC Switch resmî API'yi çağırmak için bu oturumu kullanır.",
+      "expires": "Oturum bitişi {{time}}"
+    },
+    "mode": {
+      "label": "Bağlantı modu",
+      "direct": "Doğrudan",
+      "route": "Yönlendirme",
+      "aggregate": "Birleşik",
+      "directHint": "Trae doğrudan sağlayıcı adresine istek atar. Bu modda kullanım kaydedilmez.",
+      "routeHint": "Trae istekleri yerel CC Switch vekiline gider; seçili sağlayıcıya iletilir ve kullanım kaydedilir.",
+      "aggregateHint": "Tüm sağlayıcıların modelleri Trae'de \"model(sağlayıcı)\" olarak görünür; istekler yerel vekilden geçer ve kaydedilir."
+    },
+    "route": {
+      "pickProvider": "Bu rotanın sağlayıcısı",
+      "activeHint": "Trae istekleri yerel CC Switch vekiline gider, {{name}} sağlayıcısına iletilir ve kullanım kaydedilir."
+    },
+    "report": {
+      "added": "Eklendi {{count}}",
+      "updated": "Güncellendi {{count}}",
+      "deleted": "Silindi {{count}}",
+      "unchanged": "Değişmedi {{count}}"
+    },
+    "toast": {
+      "saved": "Sağlayıcı kaydedildi",
+      "applied": "Trae'ye yazıldı",
+      "cleared": "Trae'den {{count}} model kaldırıldı"
+    },
+    "form": {
+      "createTitle": "Sağlayıcı ekle",
+      "editTitle": "Sağlayıcıyı düzenle",
+      "name": "Sağlayıcı adı",
+      "id": "Sağlayıcı kimliği",
+      "idRequired": "Sağlayıcı kimliği gerekli",
+      "baseUrl": "Base URL",
+      "baseUrlHint": "/v1'e kadar yeterli; /chat/completions ile biten adres de olur. Yönlendirme ve birleşik modları CC Switch üstlenir; doğrudan mod bu adresi kullanır.",
+      "apiKey": "API Key",
+      "models": "Modeller",
+      "addModel": "Model ekle",
+      "modelsRequired": "En az bir model kimliği girin",
+      "modelId": "Model kimliği (üst akışa gönderilen ad)",
+      "modelName": "Trae'de görünen ad (boş bırakılabilir)",
+      "contextWindow": "Maks. bağlam (boş = Trae varsayılanı)",
+      "maxOutput": "Maks. çıktı (boş = Trae varsayılanı)",
+      "reasoningParam": "Akıl yürütme parametresi adı",
+      "reasoningEfforts": "Akıl yürütme düzeyleri (virgülle, boş = bildirme)"
+    }
+  },
   "deepseekHarness": {
     "displayName": "Görünen ad",
     "displayNameHint": "Kenar çubuğunda ve sağlayıcı kartında gösterilen ad",

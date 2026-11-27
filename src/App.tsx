@@ -90,6 +90,7 @@ import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { AppsPage } from "@/components/apps/AppsPage";
 import { CustomAppsPage } from "@/components/custom-apps/CustomAppsPage";
 import { CustomAppProvidersPage } from "@/components/custom-apps/CustomAppProvidersPage";
+import { TraeCnPage } from "@/components/trae-cn/TraeCnPage";
 import { useCustomAppsQuery } from "@/lib/query/customApps";
 import type { CustomApp } from "@/lib/api/customApps";
 import {
@@ -249,7 +250,7 @@ function App() {
     if (!settingsData || providersPrefetchedRef.current) return;
     providersPrefetchedRef.current = true;
     for (const app of APP_IDS) {
-      if (app !== activeApp && visibleApps[app]) {
+      if (app !== activeApp && app !== "trae-cn" && visibleApps[app]) {
         void queryClient.prefetchQuery(providersQueryOptions(app));
       }
     }
@@ -338,6 +339,8 @@ function App() {
 
   const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
     isProxyRunning: currentAppUsesProxy && isProxyRunning,
+    // Trae CN 自己管供应商，不读通用 providers 表
+    enabled: activeApp !== "trae-cn",
   });
   const { data: piCurrentState } = usePiCurrentState(activeApp === "pi");
   const providers = useMemo(() => data?.providers ?? {}, [data]);
@@ -1427,6 +1430,11 @@ function App() {
   };
 
   const renderAppPage = () => {
+    // Trae CN 是自包含页面（供应商 + 模式 + 应用），不走通用 provider 列表。
+    if (activeApp === "trae-cn") {
+      return <TraeCnPage />;
+    }
+
     const body = (() => {
       switch (currentView) {
         case "workspace":

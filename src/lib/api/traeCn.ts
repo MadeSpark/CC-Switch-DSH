@@ -1,0 +1,106 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** Trae 里一个自定义模型的可配置项。 */
+export interface TraeModelConfig {
+  id: string;
+  name: string;
+  /** 最大上下文（prompt_max_tokens）；留空交给 Trae 默认值。 */
+  contextWindow?: number | null;
+  /** 最大输出 token；留空交给 Trae 默认值。 */
+  maxOutputTokens?: number | null;
+  /** 思考等级参数名，默认 reasoning_effort。 */
+  reasoningParameter?: string | null;
+  /** 思考等级可选值；空数组表示不声明思考等级。 */
+  reasoningEfforts: string[];
+}
+
+export interface TraeProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  models: TraeModelConfig[];
+}
+
+export interface TraeAppliedModel {
+  modelName: string;
+  displayName: string;
+  baseUrl: string;
+  customModelId?: number | null;
+  providerId?: string | null;
+  signature: string;
+}
+
+export interface TraeAuthSummary {
+  signedIn: boolean;
+  account?: string | null;
+  userId?: string | null;
+  expiresAt?: string | null;
+  error?: string | null;
+}
+
+export type TraeCnMode = "direct" | "route" | "aggregate";
+
+export interface TraeCnState {
+  mode: TraeCnMode;
+  activeProviderId?: string | null;
+  applied: TraeAppliedModel[];
+  lastAppliedAt?: number | null;
+  auth: TraeAuthSummary;
+}
+
+export interface TraeApplyReport {
+  mode: TraeCnMode;
+  added: number;
+  updated: number;
+  deleted: number;
+  unchanged: number;
+  applied: TraeAppliedModel[];
+  warnings: string[];
+}
+
+export const traeCnApi = {
+  async getState(): Promise<TraeCnState> {
+    return await invoke("trae_cn_state");
+  },
+
+  async listProviders(): Promise<TraeProvider[]> {
+    return await invoke("trae_cn_list_providers");
+  },
+
+  async saveProvider(provider: TraeProvider): Promise<TraeProvider> {
+    return await invoke("trae_cn_save_provider", { provider });
+  },
+
+  async deleteProvider(id: string): Promise<boolean> {
+    return await invoke("trae_cn_delete_provider", { id });
+  },
+
+  async setMode(
+    mode: TraeCnMode,
+    activeProviderId?: string | null,
+  ): Promise<TraeCnState> {
+    return await invoke("trae_cn_set_mode", {
+      mode,
+      activeProviderId: activeProviderId ?? null,
+    });
+  },
+
+  async apply(
+    mode: TraeCnMode,
+    activeProviderId?: string | null,
+  ): Promise<TraeApplyReport> {
+    return await invoke("trae_cn_apply", {
+      mode,
+      activeProviderId: activeProviderId ?? null,
+    });
+  },
+
+  async clear(): Promise<number> {
+    return await invoke("trae_cn_clear");
+  },
+
+  async probeAuth(): Promise<TraeAuthSummary> {
+    return await invoke("trae_cn_probe_auth");
+  },
+};

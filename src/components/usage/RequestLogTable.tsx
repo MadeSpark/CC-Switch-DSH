@@ -105,6 +105,7 @@ const APP_SHORT_NAME: Record<AppId, string> = {
   hermes: "Hermes",
   pi: "Pi",
   "deepseek-harness": "DSH",
+  "trae-cn": "Trae",
   mcode: "MiniMax",
 };
 

@@ -1319,6 +1319,74 @@
       "templateRestored": "~/.pi/agent/prompts/{{slug}}.md を書き戻しました"
     }
   },
+  "traeCn": {
+    "subtitle": "カスタム API モデル：直接 / ルート / 集約",
+    "apply": "Trae に適用",
+    "providers": "プロバイダー",
+    "addProvider": "プロバイダーを追加",
+    "empty": "プロバイダーがまだありません。まず追加してください。",
+    "appliedTitle": "CC Switch が Trae に書き込んだモデル",
+    "appliedCount": "{{count}} 個のモデルを書き込み済み",
+    "lastApplied": "最終適用 {{time}}",
+    "dirtyHint": "設定に変更があります。右上の「Trae に適用」を押すと Trae に反映されます。",
+    "restartHint": "書き込み後、Trae CN でモデル選択画面を開き直してください（必要なら Trae を再起動）。",
+    "clear": "すべて削除",
+    "clearTitle": "Trae からすべてのモデルを削除",
+    "clearMessage": "CC Switch が Trae に書き込んだカスタムモデルをすべて削除します（手動で追加したモデルは対象外）。",
+    "deleteTitle": "プロバイダーを削除",
+    "deleteMessage": "「{{name}}」を削除しますか？Trae に書き込み済みのモデルは次回適用時に削除されます。",
+    "applied": {
+      "pendingId": "Trae の ID 書き戻し待ち"
+    },
+    "auth": {
+      "notSignedIn": "Trae CN のログイン状態を読み取れません",
+      "hint": "先に Trae CN を起動してログインしてください。CC Switch はそのログイン状態を使って公式 API を呼びます。",
+      "expires": "ログイン有効期限 {{time}}"
+    },
+    "mode": {
+      "label": "接続モード",
+      "direct": "直接",
+      "route": "ルート",
+      "aggregate": "集約",
+      "directHint": "Trae がプロバイダーの URL に直接リクエストします。このモードでは使用量を記録しません。",
+      "routeHint": "Trae のリクエストは CC Switch のローカルプロキシに送られ、選択したプロバイダーへ転送され、使用量が記録されます。",
+      "aggregateHint": "すべてのプロバイダーのモデルが「モデル(プロバイダー)」として Trae に並びます。リクエストはローカルプロキシ経由で記録されます。"
+    },
+    "route": {
+      "pickProvider": "現在ルートされるプロバイダー",
+      "activeHint": "Trae のリクエストは CC Switch のローカルプロキシに送られ、{{name}} へ転送されて使用量が記録されます。"
+    },
+    "report": {
+      "added": "追加 {{count}}",
+      "updated": "更新 {{count}}",
+      "deleted": "削除 {{count}}",
+      "unchanged": "変更なし {{count}}"
+    },
+    "toast": {
+      "saved": "プロバイダーを保存しました",
+      "applied": "Trae に書き込みました",
+      "cleared": "Trae から {{count}} 個のモデルを削除しました"
+    },
+    "form": {
+      "createTitle": "プロバイダーを追加",
+      "editTitle": "プロバイダーを編集",
+      "name": "プロバイダー名",
+      "id": "プロバイダー ID",
+      "idRequired": "プロバイダー ID を入力してください",
+      "baseUrl": "Base URL",
+      "baseUrlHint": "/v1 まででも、/chat/completions まで含んでも構いません。ルート／集約モードは CC Switch が引き受け、直接モードではこの URL を使います。",
+      "apiKey": "API Key",
+      "models": "モデル",
+      "addModel": "モデルを追加",
+      "modelsRequired": "モデル ID を 1 つ以上入力してください",
+      "modelId": "モデル ID（上流に送る名前）",
+      "modelName": "Trae での表示名（空可）",
+      "contextWindow": "最大コンテキスト（空＝Trae 既定）",
+      "maxOutput": "最大出力（空＝Trae 既定）",
+      "reasoningParam": "推論レベル引数名",
+      "reasoningEfforts": "推論レベル（カンマ区切り、空＝宣言しない）"
+    }
+  },
   "deepseekHarness": {
     "providerKey": "Provider Key",
     "providerKeyRequired": "Provider Key を入力してください",

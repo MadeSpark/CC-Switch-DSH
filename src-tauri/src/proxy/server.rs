@@ -15,6 +15,7 @@ use super::{
     log_codes::srv as log_srv,
     provider_router::ProviderRouter,
     providers::{codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore},
+    trae_cn,
     types::*,
     ProxyError,
 };
@@ -307,6 +308,16 @@ impl ProxyServer {
             .route(
                 "/custom/:app_id/v1/chat/completions",
                 post(custom_apps::handle_custom_app_chat_completions),
+            )
+            // Trae CN：路由模式 / 聚合模式 / 模型列表
+            .route("/trae-cn/v1/models", get(trae_cn::handle_models))
+            .route(
+                "/trae-cn/route/v1/chat/completions",
+                post(trae_cn::handle_route_chat),
+            )
+            .route(
+                "/trae-cn/agg/:route_key/v1/chat/completions",
+                post(trae_cn::handle_aggregate_chat),
             )
             // 健康检查
             .route("/health", get(handlers::health_check))

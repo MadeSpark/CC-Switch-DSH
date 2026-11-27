@@ -1,0 +1,585 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { AppPageHeader } from "@/components/shell/AppPageHeader";
+import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
+import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ProviderIcon } from "@/components/ProviderIcon";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import {
+  traeCnApi,
+  type TraeCnMode,
+  type TraeCnState,
+  type TraeProvider,
+} from "@/lib/api/traeCn";
+import { TraeCnProviderPanel } from "./TraeCnProviderPanel";
+
+function modeHintKey(mode: TraeCnMode): string {
+  switch (mode) {
+    case "route":
+      return "traeCn.mode.routeHint";
+    case "aggregate":
+      return "traeCn.mode.aggregateHint";
+    default:
+      return "traeCn.mode.directHint";
+  }
+}
+
+function formatTime(value?: number | null): string | null {
+  if (!value) return null;
+  try {
+    return new Date(value).toLocaleString();
+  } catch {
+    return null;
+  }
+}
+
+export function TraeCnPage() {
+  const { t } = useTranslation();
+  const [state, setState] = useState<TraeCnState | null>(null);
+  const [providers, setProviders] = useState<TraeProvider[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [applying, setApplying] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [editing, setEditing] = useState<TraeProvider | null>(null);
+  const [deleting, setDeleting] = useState<TraeProvider | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [lastReport, setLastReport] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [nextState, nextProviders] = await Promise.all([
+        traeCnApi.getState(),
+        traeCnApi.listProviders(),
+      ]);
+      setState(nextState);
+      setProviders(nextProviders);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const mode: TraeCnMode = state?.mode ?? "direct";
+  const activeProviderId = state?.activeProviderId ?? null;
+
+  const activeProvider = useMemo(
+    () =>
+      providers.find((provider) => provider.id === activeProviderId) ?? null,
+    [providers, activeProviderId],
+  );
+
+  const changeMode = async (next: TraeCnMode) => {
+    if (!state || next === state.mode) return;
+    try {
+      const updated = await traeCnApi.setMode(next, activeProviderId);
+      setState(updated);
+      setDirty(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    }
+  };
+
+  const chooseProvider = async (providerId: string) => {
+    try {
+      const updated = await traeCnApi.setMode(mode, providerId);
+      setState(updated);
+      setDirty(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    }
+  };
+
+  const handleSave = async (provider: TraeProvider) => {
+    setPending(true);
+    try {
+      await traeCnApi.saveProvider(provider);
+      setDirty(true);
+      setPanelOpen(false);
+      setEditing(null);
+      await refresh();
+      toast.success(t("traeCn.toast.saved", { defaultValue: "供应商已保存" }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleting) return;
+    setPending(true);
+    try {
+      await traeCnApi.deleteProvider(deleting.id);
+      setDeleting(null);
+      await refresh();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleApply = async () => {
+    setApplying(true);
+    setLastReport(null);
+    try {
+      const report = await traeCnApi.apply(
+        mode,
+        mode === "direct" ? null : activeProviderId,
+      );
+      const parts = [
+        t("traeCn.report.added", {
+          defaultValue: "新增 {{count}}",
+          count: report.added,
+        }),
+        t("traeCn.report.updated", {
+          defaultValue: "更新 {{count}}",
+          count: report.updated,
+        }),
+        t("traeCn.report.deleted", {
+          defaultValue: "删除 {{count}}",
+          count: report.deleted,
+        }),
+        t("traeCn.report.unchanged", {
+          defaultValue: "未变 {{count}}",
+          count: report.unchanged,
+        }),
+      ].join(" · ");
+      if (report.warnings.length > 0) {
+        setLastReport(`${parts}\n${report.warnings.join("\n")}`);
+      } else {
+        setLastReport(parts);
+      }
+      setDirty(false);
+      toast.success(t("traeCn.toast.applied", { defaultValue: "已写入 Trae" }));
+      await refresh();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleClear = async () => {
+    setPending(true);
+    try {
+      const removed = await traeCnApi.clear();
+      toast.success(
+        t("traeCn.toast.cleared", {
+          defaultValue: "已从 Trae 移除 {{count}} 个模型",
+          count: removed,
+        }),
+      );
+      await refresh();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error(message);
+    } finally {
+      setPending(false);
+      setClearing(false);
+    }
+  };
+
+  const auth = state?.auth;
+  const lastApplied = formatTime(state?.lastAppliedAt);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <AppPageHeader
+        variant="app"
+        icon={<AppGlyph app="trae-cn" size={20} badgeClassName="bg-app" />}
+        title={APP_DISPLAY_NAME["trae-cn"]}
+        subtitle={t("traeCn.subtitle", {
+          defaultValue: "自定义 API 模型：直连 / 路由 / 聚合",
+        })}
+        actions={
+          <>
+            <Button
+              variant="quiet"
+              size="regular"
+              disabled={loading}
+              onClick={() => void refresh()}
+            >
+              <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
+              {t("common.refresh", { defaultValue: "刷新" })}
+            </Button>
+            <Button
+              variant="solid"
+              size="regular"
+              disabled={applying || providers.length === 0}
+              onClick={() => void handleApply()}
+            >
+              {applying ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+              {t("traeCn.apply", { defaultValue: "应用到 Trae" })}
+            </Button>
+          </>
+        }
+      />
+
+      <div
+        id="main-content"
+        className="min-h-0 flex-1 overflow-y-auto scroll-stable"
+      >
+        <div className="mx-auto max-w-4xl space-y-5 px-6 pb-10 pt-4">
+          {auth && !auth.signedIn && (
+            <div className="rounded-lg border border-danger/40 bg-danger/5 px-4 py-3 text-sm">
+              <div className="flex items-center gap-2 font-medium text-danger">
+                <AlertTriangle className="h-4 w-4" />
+                {t("traeCn.auth.notSignedIn", {
+                  defaultValue: "读不到 Trae CN 的登录态",
+                })}
+              </div>
+              <p className="mt-1 text-fg-2">{auth.error}</p>
+              <p className="mt-1 text-caption text-fg-3">
+                {t("traeCn.auth.hint", {
+                  defaultValue:
+                    "请先打开 Trae CN 并完成登录，CC Switch 会复用它的登录态调用官方接口。",
+                })}
+              </p>
+            </div>
+          )}
+
+          {auth?.signedIn && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-subtle px-4 py-2.5 text-caption text-fg-2">
+              <span className="inline-flex items-center gap-1.5 text-fg-1">
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                {auth.account ?? "Trae CN"}
+              </span>
+              {auth.expiresAt && (
+                <span>
+                  {t("traeCn.auth.expires", {
+                    defaultValue: "登录态到期 {{time}}",
+                    time: auth.expiresAt,
+                  })}
+                </span>
+              )}
+              <span>
+                {t("traeCn.appliedCount", {
+                  defaultValue: "已写入 {{count}} 个模型",
+                  count: state?.applied.length ?? 0,
+                })}
+              </span>
+              {lastApplied && (
+                <span>
+                  {t("traeCn.lastApplied", {
+                    defaultValue: "上次应用 {{time}}",
+                    time: lastApplied,
+                  })}
+                </span>
+              )}
+            </div>
+          )}
+
+          {dirty && (
+            <div className="rounded-lg border border-warning/40 bg-warning/5 px-4 py-2.5 text-caption text-fg-2">
+              {t("traeCn.dirtyHint", {
+                defaultValue:
+                  "配置有改动，点右上角「应用到 Trae」后才会在 Trae 里生效。",
+              })}
+            </div>
+          )}
+
+          <section className="space-y-3">
+            <SegmentedControl
+              aria-label={t("traeCn.mode.label", { defaultValue: "连接模式" })}
+              value={mode}
+              onValueChange={(next) => void changeMode(next)}
+              items={[
+                {
+                  value: "direct",
+                  label: t("traeCn.mode.direct", { defaultValue: "直连" }),
+                },
+                {
+                  value: "route",
+                  label: t("traeCn.mode.route", { defaultValue: "路由" }),
+                },
+                {
+                  value: "aggregate",
+                  label: t("traeCn.mode.aggregate", { defaultValue: "聚合" }),
+                },
+              ]}
+            />
+            <p className="text-caption text-fg-3">{t(modeHintKey(mode))}</p>
+          </section>
+
+          {mode === "route" && (
+            <section className="space-y-2 rounded-lg border border-border bg-surface p-4">
+              <div className="text-sm font-medium text-fg-1">
+                {t("traeCn.route.pickProvider", {
+                  defaultValue: "当前路由到的供应商",
+                })}
+              </div>
+              {providers.length === 0 ? (
+                <p className="text-caption text-fg-3">
+                  {t("traeCn.empty", {
+                    defaultValue: "还没有供应商，先添加一个。",
+                  })}
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {providers.map((provider) => (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      onClick={() => void chooseProvider(provider.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-control border px-3 py-2 text-left transition-colors",
+                        provider.id === activeProviderId
+                          ? "border-route-solid/60 bg-route-solid/10"
+                          : "border-border hover:bg-subtle",
+                      )}
+                    >
+                      <span className="text-sm text-fg-1">{provider.name}</span>
+                      <span className="text-caption text-fg-3">
+                        {provider.baseUrl}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {activeProvider && (
+                <p className="text-caption text-fg-3">
+                  {t("traeCn.route.activeHint", {
+                    defaultValue:
+                      "Trae 的请求会发到 CC Switch 本机代理，由它转发到 {{name}} 并统计用量。",
+                    name: activeProvider.name,
+                  })}
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-fg-1">
+                {t("traeCn.providers", { defaultValue: "供应商" })}
+              </div>
+              <Button
+                variant="neutral"
+                size="compact"
+                onClick={() => {
+                  setEditing(null);
+                  setPanelOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("traeCn.addProvider", { defaultValue: "添加供应商" })}
+              </Button>
+            </div>
+
+            {loading && providers.length === 0 ? (
+              <div className="flex items-center gap-2 py-6 text-sm text-fg-3">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {t("common.loading", { defaultValue: "加载中…" })}
+              </div>
+            ) : providers.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-fg-3">
+                {t("traeCn.empty", {
+                  defaultValue: "还没有供应商，先添加一个。",
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {providers.map((provider) => (
+                  <div
+                    key={provider.id}
+                    className="rounded-lg border border-border bg-surface p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <ProviderIcon
+                            icon="bytedance"
+                            name={provider.name}
+                            size={16}
+                            showFallback
+                          />
+                          <span className="truncate text-sm font-medium text-fg-1">
+                            {provider.name}
+                          </span>
+                          <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-caption text-fg-3">
+                            {provider.id}
+                          </span>
+                        </div>
+                        <div className="mt-1 truncate font-mono text-caption text-fg-3">
+                          {provider.baseUrl}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="quiet"
+                          size="icon-compact"
+                          aria-label={t("common.edit", {
+                            defaultValue: "编辑",
+                          })}
+                          onClick={() => {
+                            setEditing(provider);
+                            setPanelOpen(true);
+                          }}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="quiet"
+                          size="icon-compact"
+                          aria-label={t("common.delete", {
+                            defaultValue: "删除",
+                          })}
+                          onClick={() => setDeleting(provider)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {provider.models.map((model) => (
+                        <span
+                          key={model.id}
+                          className="rounded-control border border-border bg-subtle px-2 py-0.5 text-caption text-fg-2"
+                          title={[
+                            model.id,
+                            model.contextWindow
+                              ? `context ${model.contextWindow}`
+                              : null,
+                            model.reasoningEfforts.length > 0
+                              ? `reasoning ${model.reasoningEfforts.join("/")}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
+                          {model.name || model.id}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {(state?.applied.length ?? 0) > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium text-fg-1">
+                  {t("traeCn.appliedTitle", {
+                    defaultValue: "CC Switch 写进 Trae 的模型",
+                  })}
+                </div>
+                <Button
+                  variant="quiet"
+                  size="compact"
+                  onClick={() => setClearing(true)}
+                >
+                  {t("traeCn.clear", { defaultValue: "全部移除" })}
+                </Button>
+              </div>
+              <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+                {state?.applied.map((model) => (
+                  <div
+                    key={model.modelName}
+                    className="flex items-center justify-between gap-3 bg-surface px-4 py-2"
+                  >
+                    <span className="truncate text-sm text-fg-1">
+                      {model.displayName || model.modelName}
+                    </span>
+                    <span className="shrink-0 font-mono text-caption text-fg-3">
+                      {model.customModelId
+                        ? `#${model.customModelId}`
+                        : t("traeCn.applied.pendingId", {
+                            defaultValue: "待 Trae 回写 ID",
+                          })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className="text-caption text-fg-3">
+                {t("traeCn.restartHint", {
+                  defaultValue:
+                    "写完后请在 Trae CN 里重新打开模型选择器（必要时重启 Trae）才能看到新模型。",
+                })}
+              </p>
+            </section>
+          )}
+
+          {lastReport && (
+            <pre className="whitespace-pre-wrap rounded-lg border border-border bg-subtle px-4 py-3 text-caption text-fg-2">
+              {lastReport}
+            </pre>
+          )}
+        </div>
+      </div>
+
+      <TraeCnProviderPanel
+        isOpen={panelOpen}
+        provider={editing}
+        pending={pending}
+        onClose={() => {
+          setPanelOpen(false);
+          setEditing(null);
+        }}
+        onSave={handleSave}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(deleting)}
+        title={t("traeCn.deleteTitle", { defaultValue: "删除供应商" })}
+        message={t("traeCn.deleteMessage", {
+          defaultValue:
+            "删除「{{name}}」？已写入 Trae 的模型需要重新应用才会清理。",
+          name: deleting?.name ?? "",
+        })}
+        confirmText={t("common.delete", { defaultValue: "删除" })}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void handleDelete()}
+        pending={pending}
+      />
+
+      <ConfirmDialog
+        isOpen={clearing}
+        title={t("traeCn.clearTitle", {
+          defaultValue: "从 Trae 移除全部模型",
+        })}
+        message={t("traeCn.clearMessage", {
+          defaultValue:
+            "会删除 CC Switch 之前写进 Trae 的所有自定义模型（不影响你自己手动加的模型）。",
+        })}
+        confirmText={t("traeCn.clear", { defaultValue: "全部移除" })}
+        onCancel={() => setClearing(false)}
+        onConfirm={() => void handleClear()}
+        pending={pending}
+      />
+    </div>
+  );
+}

@@ -317,6 +317,7 @@ export interface VisibleApps {
   hermes: boolean;
   pi: boolean;
   "deepseek-harness": boolean;
+  "trae-cn": boolean;
   mcode: boolean;
 }
 
