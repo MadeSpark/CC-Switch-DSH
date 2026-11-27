@@ -113,6 +113,17 @@ export function appShortName(appType: string): string {
   return isKnownAppId(appType) ? APP_SHORT_NAME[appType] : appType;
 }
 
+/**
+ * 日志里的 app_type 对应的图标 id。
+ * DeepSeek Harness 的会话日志记作 `dsh`（见 `session_usage_dsh.rs`），
+ * 而品牌图标注册在 `deepseek-harness` 下：不折回去这一列就只剩文字。
+ * 未知类型（含自定义应用 id）返回 null，由调用方决定是否用自定义图标。
+ */
+export function appGlyphId(appType: string): AppId | null {
+  if (appType === "dsh") return "deepseek-harness";
+  return isKnownAppId(appType) ? appType : null;
+}
+
 const isSuccessStatus = (code: number) => code >= 200 && code < 300;
 
 const DEFAULT_COLUMNS = resolveRequestLogColumns(undefined);
@@ -334,6 +345,7 @@ export function RequestLogTable({
       app: (() => {
         const customApp = resolveCustomApp(log.appType);
         const displayName = resolveAppName(log.appType);
+        const glyphApp = appGlyphId(log.appType);
         return (
           <td className={cn(usageTable.td, "w-px")}>
             <span
@@ -349,9 +361,9 @@ export function RequestLogTable({
                   iconClassName="!h-3.5 !w-3.5"
                 />
               ) : (
-                isKnownAppId(log.appType) && (
+                glyphApp && (
                   <AppGlyph
-                    app={log.appType}
+                    app={glyphApp}
                     size={14}
                     badgeClassName="bg-surface"
                   />

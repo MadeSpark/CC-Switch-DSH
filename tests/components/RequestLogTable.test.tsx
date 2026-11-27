@@ -3,6 +3,7 @@ import { renderWithQueryClient as render } from "../utils/testQueryClient";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RequestLogTable,
+  appGlyphId,
   appShortName,
   formatHitPercent,
   formatLogTime,
@@ -319,6 +320,51 @@ describe("RequestLogTable", () => {
     expect(appCell).toHaveTextContent("Claude");
     expect(appShortName("claude-desktop")).toBe("Desktop");
     expect(appShortName("unknown-app")).toBe("unknown-app");
+  });
+
+  it("shows the DeepSeek Harness glyph for DSH session logs", () => {
+    useRequestLogsMock.mockReturnValue({
+      data: {
+        data: [
+          {
+            requestId: "r-dsh",
+            providerId: "p1",
+            providerName: "DeepSeek",
+            appType: "dsh",
+            model: "deepseek-v4-pro",
+            costMultiplier: "1",
+            inputTokens: 10,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            inputCostUsd: "0",
+            outputCostUsd: "0",
+            cacheReadCostUsd: "0",
+            cacheCreationCostUsd: "0",
+            totalCostUsd: "0",
+            isStreaming: false,
+            statusCode: 200,
+            latencyMs: 0,
+            createdAt: Math.floor(Date.now() / 1000),
+          },
+        ],
+        total: 1,
+        page: 0,
+        pageSize: 20,
+      },
+      isLoading: false,
+    });
+
+    render(
+      <RequestLogTable range={{ preset: "today" }} refreshIntervalMs={0} />,
+    );
+
+    // 日志口径是 `dsh`，图标注册在 `deepseek-harness` 下：漏了折叠就只剩文字
+    expect(appGlyphId("dsh")).toBe("deepseek-harness");
+    expect(appGlyphId("custom-deleted-app")).toBeNull();
+    const appCell = screen.getByTitle("DeepSeek Harness");
+    expect(appCell).toHaveTextContent("DSH");
+    expect(appCell.querySelector("svg")).not.toBeNull();
   });
 
   it("shows custom app names for custom appType ids and falls back to the raw id", () => {
