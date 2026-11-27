@@ -1,5 +1,12 @@
 import { useTranslation } from "react-i18next";
-import { Layers, Plug, Route, Settings2, Shuffle } from "lucide-react";
+import {
+  Layers,
+  Plug,
+  Route,
+  Settings2,
+  Shuffle,
+  type LucideIcon,
+} from "lucide-react";
 import type { AppMode } from "@/types/proxy";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -11,13 +18,21 @@ import {
 } from "@/components/ui/sliding-indicator";
 import { cn } from "@/lib/utils";
 
-const MODE_ICON = { direct: Plug, route: Route, stack: Layers } as const;
+const MODE_ICON: Record<string, LucideIcon> = {
+  direct: Plug,
+  route: Route,
+  stack: Layers,
+};
+
+export interface ModeTone {
+  soft: string;
+  text: string;
+  dot: string;
+  border: string;
+}
 
 /** 模式色只用在 tab、侧栏标签、当前卡片和激活条的 CTA 上（B4.7）。 */
-export const MODE_TONE: Record<
-  AppMode,
-  { soft: string; text: string; dot: string; border: string }
-> = {
+export const MODE_TONE: Record<AppMode, ModeTone> = {
   direct: {
     soft: "bg-direct-soft",
     text: "text-direct-text",
@@ -38,11 +53,16 @@ export const MODE_TONE: Record<
   },
 };
 
-interface ModeTabsProps {
-  modes: AppMode[];
-  active: AppMode;
-  view: AppMode;
-  onView: (mode: AppMode) => void;
+interface ModeTabsProps<M extends string = AppMode> {
+  modes: readonly M[];
+  active: M;
+  view: M;
+  onView: (mode: M) => void;
+  /** 模式文案；默认取 `mode.names.*`。 */
+  labels?: (mode: M) => string;
+  /** 额外/覆盖的模式图标与配色（例如 Trae 的聚合）。 */
+  icons?: Partial<Record<M, LucideIcon>>;
+  tones?: Partial<Record<M, ModeTone>>;
   /** 状态行：「前导 + 值」，空间不够先截前导；值仅在独自超出整栏时才截断 */
   status?: { lead: string; value: string };
   help?: { title: string; lines: string[] };
@@ -64,11 +84,14 @@ interface ModeTabsProps {
  * 不铺底（否则彩色那格比正在看的更抢眼）。组右边的「?」说明三种模式的区别。
  * 模式 tab 保留文字、不挂提示；右侧的故障转移、路由设置是纯图标 + HoverTip。
  */
-export function ModeTabs({
+export function ModeTabs<M extends string = AppMode>({
   modes,
   active,
   view,
   onView,
+  labels,
+  icons,
+  tones,
   status,
   help,
   scope,
@@ -76,7 +99,7 @@ export function ModeTabs({
   onOpenRouteSettings,
   onOpenStackSettings,
   searchSlotRef,
-}: ModeTabsProps) {
+}: ModeTabsProps<M>) {
   const { t } = useTranslation();
   const indicator = useSlidingIndicator<HTMLDivElement>(
     '[aria-pressed="true"]',
@@ -100,7 +123,8 @@ export function ModeTabs({
           className="rounded-[7px]"
         />
         {modes.map((mode) => {
-          const Icon = MODE_ICON[mode];
+          const Icon = icons?.[mode] ?? MODE_ICON[mode] ?? Plug;
+          const tone = tones?.[mode] ?? MODE_TONE[mode as AppMode];
           const isActive = mode === active;
           const selected = mode === view;
           return (
@@ -113,7 +137,7 @@ export function ModeTabs({
               className={cn(
                 "relative inline-flex h-[30px] min-w-[96px] items-center justify-center gap-1.5 rounded-[7px] px-4 text-body transition-colors duration-150",
                 isActive
-                  ? MODE_TONE[mode].text
+                  ? tone.text
                   : selected
                     ? "text-fg-1"
                     : "text-fg-2 hover:text-fg-1",
@@ -125,15 +149,12 @@ export function ModeTabs({
                 strokeWidth={2}
                 aria-hidden="true"
               />
-              {t(`mode.names.${mode}`)}
+              {labels ? labels(mode) : t(`mode.names.${mode}`)}
               {isActive && (
                 <span
                   aria-label={t("mode.active")}
                   role="img"
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    MODE_TONE[mode].dot,
-                  )}
+                  className={cn("h-1.5 w-1.5 rounded-full", tone.dot)}
                 />
               )}
             </button>

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   CheckCircle2,
+  Layers,
   Loader2,
   Pencil,
   Plus,
@@ -13,9 +14,9 @@ import {
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { Button } from "@/components/ui/button";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { MODE_TONE, ModeTabs } from "@/components/providers/mode/ModeTabs";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -25,17 +26,6 @@ import {
   type TraeProvider,
 } from "@/lib/api/traeCn";
 import { TraeCnProviderPanel } from "./TraeCnProviderPanel";
-
-function modeHintKey(mode: TraeCnMode): string {
-  switch (mode) {
-    case "route":
-      return "traeCn.mode.routeHint";
-    case "aggregate":
-      return "traeCn.mode.aggregateHint";
-    default:
-      return "traeCn.mode.directHint";
-  }
-}
 
 function formatTime(value?: number | null): string | null {
   if (!value) return null;
@@ -247,6 +237,25 @@ export function TraeCnPage() {
         }
       />
 
+      <ModeTabs
+        modes={["direct", "route", "aggregate"] as const}
+        active={mode}
+        view={mode}
+        onView={(next) => void changeMode(next)}
+        labels={(value) => t(`traeCn.mode.${value}`)}
+        icons={{ aggregate: Layers }}
+        tones={{ aggregate: MODE_TONE.stack }}
+        help={{
+          title: t("traeCn.mode.label", { defaultValue: "连接模式" }),
+          lines: [
+            t("traeCn.mode.directHint"),
+            t("traeCn.mode.routeHint"),
+            t("traeCn.mode.aggregateHint"),
+          ],
+        }}
+        scope="trae-cn-mode"
+      />
+
       <div
         id="main-content"
         className="min-h-0 flex-1 overflow-y-auto scroll-stable"
@@ -309,29 +318,6 @@ export function TraeCnPage() {
               })}
             </div>
           )}
-
-          <section className="space-y-3">
-            <SegmentedControl
-              aria-label={t("traeCn.mode.label", { defaultValue: "连接模式" })}
-              value={mode}
-              onValueChange={(next) => void changeMode(next)}
-              items={[
-                {
-                  value: "direct",
-                  label: t("traeCn.mode.direct", { defaultValue: "直连" }),
-                },
-                {
-                  value: "route",
-                  label: t("traeCn.mode.route", { defaultValue: "路由" }),
-                },
-                {
-                  value: "aggregate",
-                  label: t("traeCn.mode.aggregate", { defaultValue: "聚合" }),
-                },
-              ]}
-            />
-            <p className="text-caption text-fg-3">{t(modeHintKey(mode))}</p>
-          </section>
 
           {mode === "route" && (
             <section className="space-y-2 rounded-lg border border-border bg-surface p-4">

@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ApiKeySection, ModelDropdown } from "./shared";
+import { ReasoningLevelsPanel } from "./ReasoningLevelsPanel";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -139,6 +140,178 @@ function DshReasoningLevelsEditor({
     onChange(Object.fromEntries(next) as DshReasoningEfforts);
   };
 
+  const selectedLevels = entries ? entries.map(([level]) => level) : [];
+  // 七档标准档位 + 存量里的未知档位键（后者以选中态展示，点击即移除；行内
+  // 仍会由 dshReasoningIssue 报 unknownLevel）。
+  const levelChoices = entries
+    ? [
+        ...(DSH_REASONING_LEVELS as readonly string[]),
+        ...selectedLevels.filter(
+          (level) =>
+            !(DSH_REASONING_LEVELS as readonly string[]).includes(level),
+        ),
+      ]
+    : (DSH_REASONING_LEVELS as readonly string[]);
+
+  const modeHeader = (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1">
+        <span className="text-caption font-medium text-fg-1">
+          {t("dshReasoning.label", { defaultValue: "Reasoning" })}
+        </span>
+        <span title={t("dshReasoning.help", { defaultValue: "" })}>
+          <HelpCircle
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-fg-3"
+          />
+        </span>
+      </div>
+
+      <Select
+        value={mode}
+        onValueChange={(nextMode) => {
+          setTyping(undefined);
+          setAdvancedOpen(false);
+          onChange(dshReasoningWithMode(efforts, nextMode as DshReasoningMode));
+        }}
+      >
+        <SelectTrigger
+          aria-label={t("dshReasoning.mode", { defaultValue: "Mode" })}
+          disabled={disabled}
+          className="h-8 w-full text-caption"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        {/* 必须盖过外层 z-[1000] 的 Popover：SelectContent 默认的
+            z-[100] 会在下拉向上翻转时把选项画到面板后面。 */}
+        <SelectContent className="z-[1100]">
+          <SelectItem value="inherit">
+            {t("dshReasoning.modeInherit", {
+              defaultValue: "Follow model catalog (default)",
+            })}
+          </SelectItem>
+          <SelectItem value="disabled">
+            {t("dshReasoning.modeDisabled", {
+              defaultValue: "No reasoning",
+            })}
+          </SelectItem>
+          <SelectItem value="custom">
+            {t("dshReasoning.modeCustom", {
+              defaultValue: "Custom levels",
+            })}
+          </SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  const body = entries ? undefined : (
+    // 没有字段 = 继承目录能力；false = 显式禁用。二者都不是脏值。其余无
+    // entries 的值都是非普通对象脏值（null/数组/标量）：原生对 null 判非法
+    // 而不是继承，这里照 needsLevel 显式标错。
+    <p
+      role={efforts === undefined || efforts === false ? undefined : "alert"}
+      className={cn(
+        "p-3 text-caption",
+        efforts === undefined || efforts === false
+          ? "text-fg-3"
+          : "text-danger-text",
+      )}
+    >
+      {efforts === undefined
+        ? t("dshReasoning.inheritHint")
+        : efforts === false
+          ? t("dshReasoning.disabled", { defaultValue: "Disabled" })
+          : issueText}
+    </p>
+  );
+
+  const advancedFooter = entries ? (
+    <div className="space-y-2">
+      <div className="space-y-1">
+        <button
+          type="button"
+          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen(!advancedOpen)}
+          className="flex items-center gap-1 text-caption text-fg-3 hover:text-fg-1"
+        >
+          <ChevronDown
+            className={cn(
+              "h-3.5 w-3.5 transition-transform",
+              advancedOpen && "rotate-180",
+            )}
+          />
+          {t("dshReasoning.advanced", {
+            defaultValue: "Advanced: API parameter values",
+          })}
+        </button>
+        {advancedOpen && (
+          <div className="space-y-1.5">
+            {entries.map(([level, wire], index) => (
+              <div
+                key={`${level}-${index}`}
+                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5"
+              >
+                <span className="min-w-0 truncate text-caption text-fg-1">
+                  {level}
+                </span>
+                <Input
+                  value={
+                    typing?.index === index
+                      ? typing.text
+                      : formatDshReasoningWire(wire)
+                  }
+                  aria-label={`${t("dshReasoning.value", {
+                    defaultValue: "Value",
+                  })} ${index + 1}`}
+                  aria-invalid={issueIndex === index ? true : undefined}
+                  disabled={disabled || level === "off"}
+                  placeholder={
+                    level === "off"
+                      ? t("dshReasoning.offPlaceholder", {
+                          defaultValue: "Not sent",
+                        })
+                      : level
+                  }
+                  onChange={(event) => {
+                    const text = event.target.value;
+                    setTyping({ index, text });
+                    onChange(
+                      Object.fromEntries(
+                        dshReasoningWithWire(entries, index, text),
+                      ) as DshReasoningEfforts,
+                    );
+                  }}
+                  onBlur={() => {
+                    // 照抄原生 `leaveValue`（client.js:366-369）：失焦时值仍
+                    // 不被接受（例如存量空串 / null / 数字），就回落到该档位
+                    // 默认值，别把无法提交的脏值原样留在表单里。
+                    setTyping(undefined);
+                    const accepted =
+                      (typeof wire === "string" && wire.trim() !== "") ||
+                      (wire === null && level === "off");
+                    if (accepted) return;
+                    const next: DshReasoningEntries = entries.map(
+                      ([entryLevel, entryWire]) => [entryLevel, entryWire],
+                    );
+                    next[index] = [level, dshReasoningDefaultValue(level)];
+                    onChange(Object.fromEntries(next) as DshReasoningEfforts);
+                  }}
+                  className="h-8 w-full min-w-0 text-caption"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {issueText && (
+        <p role="alert" className="text-caption text-danger-text">
+          {issueText}
+        </p>
+      )}
+    </div>
+  ) : undefined;
+
   return (
     <Popover modal={false} open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -160,228 +333,28 @@ function DshReasoningLevelsEditor({
         align="start"
         sideOffset={6}
         avoidCollisions
-        collisionPadding={12}
-        className="z-[1000] w-[22rem] p-2"
+        collisionPadding={8}
+        className="z-[1000] flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] min-w-[22rem] flex-col border-border p-0"
       >
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <span className="text-caption font-medium text-fg-1">
-                {t("dshReasoning.label", { defaultValue: "Reasoning" })}
-              </span>
-              <span title={t("dshReasoning.help", { defaultValue: "" })}>
-                <HelpCircle
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 text-fg-3"
-                />
-              </span>
-            </div>
-          </div>
-
-          <Select
-            value={mode}
-            onValueChange={(nextMode) => {
-              setTyping(undefined);
-              setAdvancedOpen(false);
-              onChange(
-                dshReasoningWithMode(efforts, nextMode as DshReasoningMode),
-              );
-            }}
-          >
-            <SelectTrigger
-              aria-label={t("dshReasoning.mode", { defaultValue: "Mode" })}
-              disabled={disabled}
-              className="h-8 w-full text-caption"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            {/* 必须盖过外层 z-[1000] 的 Popover：SelectContent 默认的
-                z-[100] 会在下拉向上翻转时把选项画到面板后面。 */}
-            <SelectContent className="z-[1100]">
-              <SelectItem value="inherit">
-                {t("dshReasoning.modeInherit", {
-                  defaultValue: "Follow model catalog (default)",
-                })}
-              </SelectItem>
-              <SelectItem value="disabled">
-                {t("dshReasoning.modeDisabled", {
-                  defaultValue: "No reasoning",
-                })}
-              </SelectItem>
-              <SelectItem value="custom">
-                {t("dshReasoning.modeCustom", {
-                  defaultValue: "Custom levels",
-                })}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-
-          {entries ? (
-            <div className="space-y-1.5">
-              <div className="space-y-1">
-                <p className="text-caption text-fg-3">
-                  {t("dshReasoning.levels", {
-                    defaultValue: "Available levels",
-                  })}
-                </p>
-                <p className="text-caption text-fg-3">
-                  {t("dshReasoning.levelsHint", {
-                    defaultValue:
-                      "Click to toggle; order follows the canonical level order.",
-                  })}
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {/* 七档标准芯片 + 存量里的未知/非法档位键（后者以选中态展示，
-                      点击即移除；行内仍会由 dshReasoningIssue 报 unknownLevel）。 */}
-                  {[
-                    ...DSH_REASONING_LEVELS,
-                    ...entries
-                      .map(([level]) => level)
-                      .filter(
-                        (level) =>
-                          !(DSH_REASONING_LEVELS as readonly string[]).includes(
-                            level,
-                          ),
-                      ),
-                  ].map((level) => {
-                    const selected = entries.some(([key]) => key === level);
-                    return (
-                      <button
-                        key={level}
-                        type="button"
-                        aria-pressed={selected}
-                        aria-label={level}
-                        disabled={disabled}
-                        onClick={() =>
-                          // 未知档位键不在 DshReasoningLevel 联合里，但
-                          // dshReasoningToggleLevel 本就支持移除任意存量键。
-                          commit(
-                            dshReasoningToggleLevel(
-                              entries,
-                              level as DshReasoningLevel,
-                            ),
-                          )
-                        }
-                        className={cn(
-                          "h-7 rounded-md border px-2 text-caption",
-                          selected
-                            ? "border-primary bg-primary/10 text-fg-1"
-                            : "border-border-default text-fg-3 hover:border-border-strong",
-                        )}
-                      >
-                        {level}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  aria-expanded={advancedOpen}
-                  onClick={() => setAdvancedOpen(!advancedOpen)}
-                  className="flex items-center gap-1 text-caption text-fg-3 hover:text-fg-1"
-                >
-                  <ChevronDown
-                    className={cn(
-                      "h-3.5 w-3.5 transition-transform",
-                      advancedOpen && "rotate-180",
-                    )}
-                  />
-                  {t("dshReasoning.advanced", {
-                    defaultValue: "Advanced: API parameter values",
-                  })}
-                </button>
-                {advancedOpen && (
-                  <div className="space-y-1.5">
-                    {entries.map(([level, wire], index) => (
-                      <div
-                        key={`${level}-${index}`}
-                        className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-1.5"
-                      >
-                        <span className="min-w-0 truncate text-caption text-fg-1">
-                          {level}
-                        </span>
-                        <Input
-                          value={
-                            typing?.index === index
-                              ? typing.text
-                              : formatDshReasoningWire(wire)
-                          }
-                          aria-label={`${t("dshReasoning.value", {
-                            defaultValue: "Value",
-                          })} ${index + 1}`}
-                          aria-invalid={issueIndex === index ? true : undefined}
-                          disabled={disabled || level === "off"}
-                          placeholder={
-                            level === "off"
-                              ? t("dshReasoning.offPlaceholder", {
-                                  defaultValue: "Not sent",
-                                })
-                              : level
-                          }
-                          onChange={(event) => {
-                            const text = event.target.value;
-                            setTyping({ index, text });
-                            onChange(
-                              Object.fromEntries(
-                                dshReasoningWithWire(entries, index, text),
-                              ) as DshReasoningEfforts,
-                            );
-                          }}
-                          onBlur={() => {
-                            // 照抄原生 `leaveValue`（client.js:366-369）：失焦时值仍
-                            // 不被接受（例如存量空串 / null / 数字），就回落到该档位
-                            // 默认值，别把无法提交的脏值原样留在表单里。
-                            setTyping(undefined);
-                            const accepted =
-                              (typeof wire === "string" &&
-                                wire.trim() !== "") ||
-                              (wire === null && level === "off");
-                            if (accepted) return;
-                            const next: DshReasoningEntries = entries.map(
-                              ([entryLevel, entryWire]) => [
-                                entryLevel,
-                                entryWire,
-                              ],
-                            );
-                            next[index] = [
-                              level,
-                              dshReasoningDefaultValue(level),
-                            ];
-                            onChange(
-                              Object.fromEntries(next) as DshReasoningEfforts,
-                            );
-                          }}
-                          className="h-8 w-full min-w-0 text-caption"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {issueText && (
-                <p role="alert" className="text-caption text-danger-text">
-                  {issueText}
-                </p>
-              )}
-            </div>
-          ) : efforts === undefined || efforts === false ? (
-            // 没有字段 = 继承目录能力；false = 显式禁用。二者都不是脏值。
-            <p className="text-caption text-fg-3">
-              {efforts === undefined
-                ? t("dshReasoning.inheritHint")
-                : t("dshReasoning.disabled", { defaultValue: "Disabled" })}
-            </p>
-          ) : (
-            // 其余无 entries 的值都是非普通对象脏值（null/数组/标量）：原生
-            // 对 null 判非法而不是继承，这里照 needsLevel 显式标错。
-            <p role="alert" className="text-caption text-danger-text">
-              {issueText}
-            </p>
-          )}
-        </div>
+        <ReasoningLevelsPanel
+          levels={levelChoices}
+          selected={selectedLevels}
+          onToggle={(level) => {
+            if (!entries) return;
+            // 未知档位键不在 DshReasoningLevel 联合里，但
+            // dshReasoningToggleLevel 本就支持移除任意存量键。
+            commit(
+              dshReasoningToggleLevel(entries, level as DshReasoningLevel),
+            );
+          }}
+          searchPlaceholder={t("dshReasoning.search", {
+            defaultValue: "Search reasoning levels...",
+          })}
+          emptyLabel={t("dshReasoning.empty", { defaultValue: "No levels" })}
+          header={modeHeader}
+          body={body}
+          footer={advancedFooter}
+        />
       </PopoverContent>
     </Popover>
   );

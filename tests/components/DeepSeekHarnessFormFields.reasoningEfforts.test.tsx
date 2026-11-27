@@ -1,5 +1,5 @@
 /**
- * DSH 表单的「思考强度（reasoningEfforts）」用例 —— 新交互（模式下拉 + 档位芯片
+ * DSH 表单的「思考强度（reasoningEfforts）」用例 —— 新交互（模式下拉 + 档位列表
  * + 折叠的 API 参数值行）。
  *
  * 数据契约见 `.tmp-local/dsh-codex-style/spec.md`：字段缺省 = 继承目录能力，
@@ -154,12 +154,12 @@ async function enableCustom(): Promise<void> {
 }
 
 function chip(level: string): HTMLElement {
-  const found = screen.getByRole("button", { name: level });
+  const found = screen.getByRole("option", { name: level });
   return found;
 }
 
 function chipPressed(level: string): boolean {
-  return chip(level).getAttribute("aria-pressed") === "true";
+  return chip(level).getAttribute("data-checked") === "true";
 }
 
 function advancedToggle(): HTMLElement {
@@ -336,7 +336,7 @@ describe("DSH 思考强度 · 模式下拉", () => {
     ]);
   });
 
-  it("已是对象（含非法）时切到自定义原样保留，未知档位以选中芯片展示", async () => {
+  it("已是对象（含非法）时切到自定义原样保留，未知档位以选中项展示", async () => {
     renderHarness({
       initialModels: [
         { id: "gw", reasoningEfforts: { turbo: "turbo" }, rowKey: "r1" },
@@ -354,8 +354,8 @@ describe("DSH 思考强度 · 模式下拉", () => {
   });
 });
 
-describe("DSH 思考强度 · 档位芯片", () => {
-  it("点选芯片按规范序插入默认值，再点一次移除", async () => {
+describe("DSH 思考强度 · 档位列表", () => {
+  it("点选档位按规范序插入默认值，再点一次移除", async () => {
     renderHarness({
       initialModels: [
         { id: "gw", reasoningEfforts: { low: "low" }, rowKey: "r1" },
@@ -389,7 +389,7 @@ describe("DSH 思考强度 · 档位芯片", () => {
     ]);
   });
 
-  it("取消所有芯片得到 {} 并显示 needsLevel（保存拦截交给 ProviderForm）", async () => {
+  it("取消所有档位得到 {} 并显示 needsLevel（保存拦截交给 ProviderForm）", async () => {
     renderHarness();
     await enableCustom();
 
@@ -403,7 +403,7 @@ describe("DSH 思考强度 · 档位芯片", () => {
     expect(trigger()).toHaveTextContent(NEEDS_LEVELS);
   });
 
-  it("点击未知档位芯片即移除该键", async () => {
+  it("点击未知档位即移除该键", async () => {
     renderHarness({
       initialModels: [
         { id: "gw", reasoningEfforts: { turbo: "turbo" }, rowKey: "r1" },

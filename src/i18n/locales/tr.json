@@ -4925,6 +4925,14 @@
       "cleared": "Trae'den {{count}} model kaldırıldı"
     },
     "form": {
+      "columnDisplay": "Görünen ad",
+      "columnModel": "İstek modeli",
+      "columnContext": "Bağlam penceresi",
+      "columnOutput": "Maks. çıktı",
+      "columnReasoning": "Akıl yürütme",
+      "reasoningNotSet": "Ayarlanmadı",
+      "reasoningAddPlaceholder": "Özel düzey, ör. default",
+      "reasoningAdd": "Ekle",
       "createTitle": "Sağlayıcı ekle",
       "editTitle": "Sağlayıcıyı düzenle",
       "name": "Sağlayıcı adı",
@@ -5117,6 +5125,8 @@
     "direct": "Doğrudan"
   },
   "dshReasoning": {
+    "search": "Akıl yürütme düzeylerinde ara...",
+    "empty": "Düzey yok",
     "label": "Akıl yürütme düzeyi",
     "notSet": "Ayarlanmadı",
     "disabled": "Kapalı",

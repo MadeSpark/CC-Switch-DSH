@@ -26,13 +26,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
+  formatReasoningLevelRangeLabel,
+  ReasoningLevelsPanel,
+} from "./ReasoningLevelsPanel";
 import {
   Collapsible,
   CollapsibleContent,
@@ -40,7 +36,6 @@ import {
 } from "@/components/ui/collapsible";
 import { toast } from "@/lib/toast";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   Download,
@@ -339,37 +334,11 @@ const CODEX_AUTO_REVIEW_MODEL = "codex-auto-review";
 // ("none, low → max" when minimal is skipped); a range never spans a gap, so
 // it can't imply an unpicked level. Non-canonical order stays a plain list.
 export function formatReasoningLevelsLabel(levels: string[]): string {
-  const canonical = CODEX_REASONING_LEVELS as readonly string[];
-  const positions = levels.map((level) => canonical.indexOf(level));
-  const ordered = positions.every(
-    (position, index) =>
-      position >= 0 && (index === 0 || position > positions[index - 1]),
+  return formatReasoningLevelRangeLabel(
+    levels,
+    CODEX_REASONING_LEVELS as readonly string[],
   );
-  if (!ordered) return levels.join(", ");
-
-  const parts: string[] = [];
-  let runStart = 0;
-  for (let index = 1; index <= levels.length; index++) {
-    if (
-      index < levels.length &&
-      positions[index] === positions[index - 1] + 1
-    ) {
-      continue;
-    }
-    const run = levels.slice(runStart, index);
-    if (run.length >= 3) {
-      parts.push(`${run[0]} → ${run[run.length - 1]}`);
-    } else {
-      parts.push(...run);
-    }
-    runStart = index;
-  }
-  return parts.join(", ");
 }
-
-// Sentinel for the default-level Select: Radix Select forbids empty item
-// values, so "back to Auto" needs a non-empty value mapped to undefined.
-const AUTO_DEFAULT_REASONING_LEVEL = "__auto__";
 
 function ReasoningLevelsEditor({
   levels,
@@ -462,78 +431,26 @@ function ReasoningLevelsEditor({
         // cutting off the bottom, including the default-level picker.
         className="z-[1000] flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col p-0 border-border"
       >
-        <Command className="min-h-0 flex-1">
-          <CommandInput
-            placeholder={t("codexConfig.reasoningLevelsSearch", {
-              defaultValue: "Search reasoning levels...",
-            })}
-          />
-          <CommandList>
-            <CommandEmpty>
-              {t("codexConfig.reasoningLevelsEmpty", {
-                defaultValue: "No levels",
-              })}
-            </CommandEmpty>
-            <CommandGroup>
-              {CODEX_REASONING_LEVELS.map((level) => (
-                <CommandItem
-                  key={level}
-                  value={level}
-                  onSelect={() => toggleLevel(level)}
-                >
-                  <Check
-                    className={cn(
-                      "mr-2 h-4 w-4",
-                      selected.includes(level) ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                  <span className="flex-1">{level}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-        {selected.length > 0 && (
-          <div className="shrink-0 border-t border-border p-2">
-            <span className="text-xs text-fg-2">
-              {t("codexConfig.defaultReasoningLevelLabel", {
-                defaultValue: "Default level",
-              })}
-            </span>
-            <Select
-              value={defaultLevel ?? AUTO_DEFAULT_REASONING_LEVEL}
-              onValueChange={(value) =>
-                onDefaultLevelChange(
-                  value === AUTO_DEFAULT_REASONING_LEVEL ? undefined : value,
-                )
-              }
-            >
-              <SelectTrigger className="mt-1 h-8 w-full">
-                <SelectValue
-                  placeholder={t(
-                    "codexConfig.defaultReasoningLevelPlaceholder",
-                    { defaultValue: "Auto" },
-                  )}
-                />
-              </SelectTrigger>
-              {/* Must render above the enclosing z-[1000] popover: the
-                  default SelectContent z-[100] would hide the menu behind
-                  the panel when it flips upward. */}
-              <SelectContent className="z-[1100]">
-                <SelectItem value={AUTO_DEFAULT_REASONING_LEVEL}>
-                  {t("codexConfig.defaultReasoningLevelPlaceholder", {
-                    defaultValue: "Auto",
-                  })}
-                </SelectItem>
-                {selected.map((level) => (
-                  <SelectItem key={level} value={level}>
-                    {level}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
+        <ReasoningLevelsPanel
+          levels={CODEX_REASONING_LEVELS}
+          selected={selected}
+          onToggle={toggleLevel}
+          searchPlaceholder={t("codexConfig.reasoningLevelsSearch", {
+            defaultValue: "Search reasoning levels...",
+          })}
+          emptyLabel={t("codexConfig.reasoningLevelsEmpty", {
+            defaultValue: "No levels",
+          })}
+          defaultLevel={defaultLevel}
+          onDefaultLevelChange={onDefaultLevelChange}
+          defaultLevelLabel={t("codexConfig.defaultReasoningLevelLabel", {
+            defaultValue: "Default level",
+          })}
+          defaultLevelPlaceholder={t(
+            "codexConfig.defaultReasoningLevelPlaceholder",
+            { defaultValue: "Auto" },
+          )}
+        />
       </PopoverContent>
     </Popover>
   );

@@ -1,11 +1,21 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { fieldClass, Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  formatReasoningLevelRangeLabel,
+  ReasoningLevelsPanel,
+} from "@/components/providers/forms/ReasoningLevelsPanel";
 import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import type { TraeModelConfig, TraeProvider } from "@/lib/api/traeCn";
 
 interface TraeCnProviderPanelProps {
@@ -19,6 +29,22 @@ interface TraeCnProviderPanelProps {
 interface ModelRow extends TraeModelConfig {
   rowKey: string;
 }
+
+/** Trae 自定义模型常见的 reasoning 参数值；也允许自己填。 */
+const TRAE_REASONING_LEVELS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "default",
+] as const;
+
+/** 模型行栅格：和 Codex 的模型目录一致，md+ 一行一列。 */
+const MODEL_GRID =
+  "md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_100px_100px_minmax(0,1fr)_36px]";
 
 let rowSeed = 0;
 const nextRowKey = () => `trae-model-${++rowSeed}`;
@@ -63,6 +89,114 @@ function parseOptionalNumber(value: string): number | null {
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
   return Math.floor(parsed);
+}
+
+/** 一个模型的「思考等级」窗口：参数名 + 可搜索的档位多选 + 自定义档位。 */
+function TraeReasoningEditor({
+  efforts,
+  parameter,
+  onChange,
+}: {
+  efforts: string[];
+  parameter?: string | null;
+  onChange: (patch: {
+    reasoningEfforts?: string[];
+    reasoningParameter?: string;
+  }) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  const canonical = TRAE_REASONING_LEVELS as readonly string[];
+  const levels = [
+    ...canonical,
+    ...efforts.filter((level) => !canonical.includes(level)),
+  ];
+  const label =
+    efforts.length > 0
+      ? formatReasoningLevelRangeLabel(efforts, canonical)
+      : t("traeCn.form.reasoningNotSet", { defaultValue: "未设置" });
+
+  const toggle = (level: string) => {
+    const picked = efforts.includes(level)
+      ? efforts.filter((item) => item !== level)
+      : [...efforts, level];
+    const ordered = [
+      ...canonical.filter((item) => picked.includes(item)),
+      ...picked.filter((item) => !canonical.includes(item)),
+    ];
+    onChange({ reasoningEfforts: ordered });
+  };
+
+  return (
+    <Popover modal={false} open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          role="combobox"
+          aria-expanded={open}
+          aria-label={t("traeCn.form.columnReasoning", {
+            defaultValue: "思考等级",
+          })}
+          className={cn(
+            fieldClass,
+            "flex h-8 items-center justify-between gap-1 whitespace-nowrap text-start data-[state=open]:border-ring data-[state=open]:ring-[3px] data-[state=open]:ring-ring/20",
+          )}
+        >
+          <span className={cn("truncate", efforts.length === 0 && "text-fg-3")}>
+            {label}
+          </span>
+          <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        avoidCollisions
+        collisionPadding={8}
+        className="z-[1000] flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] min-w-[20rem] flex-col border-border p-0"
+      >
+        <ReasoningLevelsPanel
+          levels={levels}
+          selected={efforts}
+          onToggle={toggle}
+          searchPlaceholder={t("codexConfig.reasoningLevelsSearch", {
+            defaultValue: "Search reasoning levels...",
+          })}
+          emptyLabel={t("codexConfig.reasoningLevelsEmpty", {
+            defaultValue: "No levels",
+          })}
+          allowCustom
+          customPlaceholder={t("traeCn.form.reasoningAddPlaceholder", {
+            defaultValue: "自定义档位，如 default",
+          })}
+          addLabel={t("traeCn.form.reasoningAdd", { defaultValue: "添加" })}
+          onAddLevel={(level) => {
+            if (efforts.includes(level)) return;
+            onChange({ reasoningEfforts: [...efforts, level] });
+          }}
+          header={
+            <div className="space-y-1">
+              <Label className="text-caption text-fg-3">
+                {t("traeCn.form.reasoningParam", {
+                  defaultValue: "思考等级参数名",
+                })}
+              </Label>
+              <Input
+                value={parameter ?? ""}
+                placeholder="reasoning_effort"
+                onChange={(event) =>
+                  onChange({ reasoningParameter: event.target.value })
+                }
+                className="h-8"
+              />
+            </div>
+          }
+        />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function TraeCnProviderPanel({
@@ -246,120 +380,112 @@ export function TraeCnProviderPanel({
             {t("traeCn.form.addModel", { defaultValue: "添加模型" })}
           </Button>
         </div>
+
         <div className="space-y-2">
+          {/* 列头：与 Codex 的模型目录一致，md+ 一行一列。 */}
+          <div
+            className={cn(
+              "hidden gap-2 px-1 text-xs font-medium text-fg-2 md:grid",
+              MODEL_GRID,
+            )}
+          >
+            <span>
+              {t("traeCn.form.columnDisplay", { defaultValue: "显示名" })}
+            </span>
+            <span>
+              {t("traeCn.form.columnModel", { defaultValue: "实际请求模型" })}
+            </span>
+            <span>
+              {t("traeCn.form.columnContext", { defaultValue: "上下文窗口" })}
+            </span>
+            <span>
+              {t("traeCn.form.columnOutput", { defaultValue: "最大输出" })}
+            </span>
+            <span>
+              {t("traeCn.form.columnReasoning", { defaultValue: "思考等级" })}
+            </span>
+            <span />
+          </div>
+
           {rows.map((row) => (
             <div
               key={row.rowKey}
-              className="space-y-2 rounded-lg border border-border bg-surface p-3"
+              className={cn("grid grid-cols-1 gap-2", MODEL_GRID)}
             >
-              <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                <Input
-                  value={row.id}
-                  placeholder={t("traeCn.form.modelId", {
-                    defaultValue: "模型 ID（发送给上游的名字）",
-                  })}
-                  onChange={(event) =>
-                    updateRow(row.rowKey, { id: event.target.value })
-                  }
-                />
-                <Input
-                  value={row.name}
-                  placeholder={t("traeCn.form.modelName", {
-                    defaultValue: "在 Trae 里显示的名字（可留空）",
-                  })}
-                  onChange={(event) =>
-                    updateRow(row.rowKey, { name: event.target.value })
-                  }
-                />
-                <Button
-                  variant="quiet"
-                  size="icon-compact"
-                  aria-label={t("common.delete", { defaultValue: "删除" })}
-                  disabled={rows.length === 1}
-                  onClick={() =>
-                    setRows((list) =>
-                      list.filter((item) => item.rowKey !== row.rowKey),
-                    )
-                  }
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label className="text-caption text-fg-3">
-                    {t("traeCn.form.contextWindow", {
-                      defaultValue: "最大上下文（留空＝Trae 默认）",
-                    })}
-                  </Label>
-                  <Input
-                    value={row.contextWindow ?? ""}
-                    inputMode="numeric"
-                    placeholder="131072"
-                    onChange={(event) =>
-                      updateRow(row.rowKey, {
-                        contextWindow: parseOptionalNumber(event.target.value),
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-caption text-fg-3">
-                    {t("traeCn.form.maxOutput", {
-                      defaultValue: "最大输出（留空＝Trae 默认）",
-                    })}
-                  </Label>
-                  <Input
-                    value={row.maxOutputTokens ?? ""}
-                    inputMode="numeric"
-                    placeholder="8192"
-                    onChange={(event) =>
-                      updateRow(row.rowKey, {
-                        maxOutputTokens: parseOptionalNumber(
-                          event.target.value,
-                        ),
-                      })
-                    }
-                  />
-                </div>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label className="text-caption text-fg-3">
-                    {t("traeCn.form.reasoningParam", {
-                      defaultValue: "思考等级参数名",
-                    })}
-                  </Label>
-                  <Input
-                    value={row.reasoningParameter ?? ""}
-                    placeholder="reasoning_effort"
-                    onChange={(event) =>
-                      updateRow(row.rowKey, {
-                        reasoningParameter: event.target.value,
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-caption text-fg-3">
-                    {t("traeCn.form.reasoningEfforts", {
-                      defaultValue: "思考等级（逗号分隔，留空＝不声明）",
-                    })}
-                  </Label>
-                  <Input
-                    value={row.reasoningEfforts.join(", ")}
-                    placeholder="low, medium, high"
-                    onChange={(event) =>
-                      updateRow(row.rowKey, {
-                        reasoningEfforts: event.target.value
-                          .split(",")
-                          .map((value) => value.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                  />
-                </div>
-              </div>
+              <Input
+                value={row.name}
+                placeholder={t("traeCn.form.modelName", {
+                  defaultValue: "在 Trae 里显示的名字（可留空）",
+                })}
+                aria-label={t("traeCn.form.columnDisplay", {
+                  defaultValue: "显示名",
+                })}
+                onChange={(event) =>
+                  updateRow(row.rowKey, { name: event.target.value })
+                }
+              />
+              <Input
+                value={row.id}
+                placeholder={t("traeCn.form.modelId", {
+                  defaultValue: "模型 ID（发送给上游的名字）",
+                })}
+                aria-label={t("traeCn.form.columnModel", {
+                  defaultValue: "实际请求模型",
+                })}
+                onChange={(event) =>
+                  updateRow(row.rowKey, { id: event.target.value })
+                }
+              />
+              <Input
+                type="number"
+                min={1}
+                inputMode="numeric"
+                value={row.contextWindow ?? ""}
+                placeholder="131072"
+                aria-label={t("traeCn.form.columnContext", {
+                  defaultValue: "上下文窗口",
+                })}
+                onChange={(event) =>
+                  updateRow(row.rowKey, {
+                    contextWindow: parseOptionalNumber(event.target.value),
+                  })
+                }
+              />
+              <Input
+                type="number"
+                min={1}
+                inputMode="numeric"
+                value={row.maxOutputTokens ?? ""}
+                placeholder="8192"
+                aria-label={t("traeCn.form.columnOutput", {
+                  defaultValue: "最大输出",
+                })}
+                onChange={(event) =>
+                  updateRow(row.rowKey, {
+                    maxOutputTokens: parseOptionalNumber(event.target.value),
+                  })
+                }
+              />
+              <TraeReasoningEditor
+                efforts={row.reasoningEfforts}
+                parameter={row.reasoningParameter}
+                onChange={(patch) => updateRow(row.rowKey, patch)}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t("common.delete", { defaultValue: "删除" })}
+                disabled={rows.length === 1}
+                onClick={() =>
+                  setRows((list) =>
+                    list.filter((item) => item.rowKey !== row.rowKey),
+                  )
+                }
+                className="h-8 w-8 justify-self-end text-muted-foreground hover:text-destructive"
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
             </div>
           ))}
         </div>

@@ -1370,6 +1370,14 @@
       "cleared": "已從 Trae 移除 {{count}} 個模型"
     },
     "form": {
+      "columnDisplay": "顯示名",
+      "columnModel": "實際請求模型",
+      "columnContext": "上下文視窗",
+      "columnOutput": "最大輸出",
+      "columnReasoning": "思考等級",
+      "reasoningNotSet": "未設定",
+      "reasoningAddPlaceholder": "自訂檔位，例如 default",
+      "reasoningAdd": "新增",
       "createTitle": "新增供應商",
       "editTitle": "編輯供應商",
       "name": "供應商名稱",
@@ -5231,6 +5239,8 @@
     "direct": "直連"
   },
   "dshReasoning": {
+    "search": "搜尋思考等級…",
+    "empty": "沒有符合的等級",
     "label": "推理等級",
     "notSet": "未設定",
     "disabled": "已停用",

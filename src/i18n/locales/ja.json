@@ -1368,6 +1368,14 @@
       "cleared": "Trae から {{count}} 個のモデルを削除しました"
     },
     "form": {
+      "columnDisplay": "表示名",
+      "columnModel": "実際のリクエストモデル",
+      "columnContext": "コンテキストウィンドウ",
+      "columnOutput": "最大出力",
+      "columnReasoning": "推論レベル",
+      "reasoningNotSet": "未設定",
+      "reasoningAddPlaceholder": "カスタムレベル（例: default）",
+      "reasoningAdd": "追加",
       "createTitle": "プロバイダーを追加",
       "editTitle": "プロバイダーを編集",
       "name": "プロバイダー名",
@@ -5229,6 +5237,8 @@
     "direct": "直接"
   },
   "dshReasoning": {
+    "search": "推論レベルを検索...",
+    "empty": "レベルがありません",
     "label": "推論レベル",
     "notSet": "未設定",
     "disabled": "無効",

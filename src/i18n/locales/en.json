@@ -1369,6 +1369,14 @@
       "cleared": "Removed {{count}} models from Trae"
     },
     "form": {
+      "columnDisplay": "Display name",
+      "columnModel": "Request model",
+      "columnContext": "Context window",
+      "columnOutput": "Max output",
+      "columnReasoning": "Reasoning",
+      "reasoningNotSet": "Not set",
+      "reasoningAddPlaceholder": "Custom level, e.g. default",
+      "reasoningAdd": "Add",
       "createTitle": "Add provider",
       "editTitle": "Edit provider",
       "name": "Provider name",
@@ -5230,6 +5238,8 @@
     "direct": "Direct"
   },
   "dshReasoning": {
+    "search": "Search reasoning levels...",
+    "empty": "No levels",
     "label": "Reasoning",
     "notSet": "Not set",
     "disabled": "Disabled",

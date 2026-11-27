@@ -1369,6 +1369,14 @@
       "cleared": "已从 Trae 移除 {{count}} 个模型"
     },
     "form": {
+      "columnDisplay": "显示名",
+      "columnModel": "实际请求模型",
+      "columnContext": "上下文窗口",
+      "columnOutput": "最大输出",
+      "columnReasoning": "思考等级",
+      "reasoningNotSet": "未设置",
+      "reasoningAddPlaceholder": "自定义档位，如 default",
+      "reasoningAdd": "添加",
       "createTitle": "添加供应商",
       "editTitle": "编辑供应商",
       "name": "供应商名称",
@@ -5230,6 +5238,8 @@
     "direct": "直连"
   },
   "dshReasoning": {
+    "search": "搜索思考等级…",
+    "empty": "没有匹配的等级",
     "label": "推理等级",
     "notSet": "未设置",
     "disabled": "已禁用",
