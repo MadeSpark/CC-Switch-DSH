@@ -92,9 +92,19 @@ pub struct TraeProvider {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub website_url: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub api_key: String,
+    /// 默认模型：写入 Trae 时排在模型列表最前。空 = 保持配置顺序。
+    #[serde(default)]
+    pub default_model: String,
+    /// 测速面板里手工加过的请求地址，下次打开还能选。
+    #[serde(default)]
+    pub endpoint_candidates: Vec<String>,
     #[serde(default)]
     pub models: Vec<TraeModel>,
 }
@@ -470,19 +480,35 @@ fn normalize_provider(provider: &TraeProvider) -> Result<TraeProvider, AppError>
     if models.is_empty() {
         return Err(AppError::InvalidInput("至少需要一个模型".to_string()));
     }
+    let mut endpoint_candidates: Vec<String> = Vec::new();
+    for url in &provider.endpoint_candidates {
+        let url = url.trim();
+        if url.starts_with("http") && !endpoint_candidates.iter().any(|existing| existing == url)
+        {
+            endpoint_candidates.push(url.to_string());
+        }
+    }
     Ok(TraeProvider {
         id: normalize_provider_id(&provider.id)?,
         name: name.to_string(),
+        website_url: provider.website_url.trim().to_string(),
+        notes: provider.notes.trim().to_string(),
         base_url: normalize_base_url(&provider.base_url)?,
         api_key: api_key.to_string(),
+        default_model: provider.default_model.trim().to_string(),
+        endpoint_candidates,
         models,
     })
 }
 
 fn provider_to_settings(provider: &TraeProvider) -> Value {
     json!({
+        "websiteUrl": provider.website_url,
+        "notes": provider.notes,
         "baseURL": provider.base_url,
         "apiKey": provider.api_key,
+        "defaultModel": provider.default_model,
+        "endpointCandidates": provider.endpoint_candidates,
         "models": provider.models,
     })
 }
@@ -494,6 +520,25 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let website_url = settings
+        .get("websiteUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let notes = settings
+        .get("notes")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let default_model = settings
+        .get("defaultModel")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let endpoint_candidates: Vec<String> = settings
+        .get("endpointCandidates")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
     let models: Vec<TraeModel> = settings
         .get("models")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
@@ -501,8 +546,12 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
     Some(TraeProvider {
         id: id.to_string(),
         name: name.to_string(),
+        website_url,
+        notes,
         base_url,
         api_key,
+        default_model,
+        endpoint_candidates,
         models,
     })
 }
@@ -512,19 +561,37 @@ pub fn list_providers(db: &Database) -> Result<Vec<TraeProvider>, AppError> {
     Ok(providers
         .into_iter()
         .filter_map(|(id, provider)| {
-            provider_from_settings(&id, &provider.name, &provider.settings_config)
+            let mut parsed =
+                provider_from_settings(&id, &provider.name, &provider.settings_config)?;
+            // 早期记录只把名称存在列里，settings 里没有这两项：回退到列值。
+            if parsed.website_url.is_empty() {
+                parsed.website_url = provider.website_url.unwrap_or_default();
+            }
+            if parsed.notes.is_empty() {
+                parsed.notes = provider.notes.unwrap_or_default();
+            }
+            Some(parsed)
         })
         .collect())
 }
 
 pub fn save_provider(db: &Database, provider: &TraeProvider) -> Result<TraeProvider, AppError> {
     let provider = normalize_provider(provider)?;
-    let record = Provider::with_id(
+    let mut record = Provider::with_id(
         provider.id.clone(),
         provider.name.clone(),
         provider_to_settings(&provider),
-        None,
+        if provider.website_url.is_empty() {
+            None
+        } else {
+            Some(provider.website_url.clone())
+        },
     );
+    record.notes = if provider.notes.is_empty() {
+        None
+    } else {
+        Some(provider.notes.clone())
+    };
     db.save_provider(APP_TYPE, &record)?;
     Ok(provider)
 }
@@ -986,7 +1053,26 @@ fn build_desired(
     };
 
     for provider in selected {
-        for model in provider.models.iter() {
+        // 默认模型排第一：Trae 的模型选择器按写入顺序展示，这样「默认」就是第一个。
+        let default_model = provider.default_model.trim();
+        let mut ordered: Vec<&TraeModel> = Vec::with_capacity(provider.models.len());
+        if !default_model.is_empty() {
+            if let Some(first) = provider
+                .models
+                .iter()
+                .find(|model| model.id == default_model)
+            {
+                ordered.push(first);
+            }
+        }
+        ordered.extend(
+            provider
+                .models
+                .iter()
+                .filter(|model| model.id != default_model),
+        );
+
+        for model in ordered {
             let (model_name, base_url, api_key) = match mode {
                 MODE_DIRECT => {
                     if used_names.contains(&model.id) {

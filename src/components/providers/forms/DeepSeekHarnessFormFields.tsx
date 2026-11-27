@@ -153,10 +153,12 @@ function DshReasoningLevelsEditor({
       ]
     : (DSH_REASONING_LEVELS as readonly string[]);
 
-  const modeHeader = (
-    <div className="space-y-2">
+  // 与 Codex 弹窗同位置：搜索框和档位列表在上面，模式（继承 / 禁用 / 自定义）
+  // 放在列表下方、和 Codex 的「预设等级」同一栏，顶部不再单独占一行。
+  const modeFooter = (
+    <div className="space-y-1">
       <div className="flex items-center gap-1">
-        <span className="text-caption font-medium text-fg-1">
+        <span className="text-xs text-fg-2">
           {t("dshReasoning.label", { defaultValue: "Reasoning" })}
         </span>
         <span title={t("dshReasoning.help", { defaultValue: "" })}>
@@ -351,9 +353,17 @@ function DshReasoningLevelsEditor({
             defaultValue: "Search reasoning levels...",
           })}
           emptyLabel={t("dshReasoning.empty", { defaultValue: "No levels" })}
-          header={modeHeader}
           body={body}
-          footer={advancedFooter}
+          footer={
+            <div className="space-y-2">
+              {modeFooter}
+              {advancedFooter && (
+                <div className="border-t border-border pt-2">
+                  {advancedFooter}
+                </div>
+              )}
+            </div>
+          }
         />
       </PopoverContent>
     </Popover>

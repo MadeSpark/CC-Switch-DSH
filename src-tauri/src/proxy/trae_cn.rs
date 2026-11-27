@@ -496,7 +496,7 @@ mod tests {
             name: "DeepSeek".to_string(),
             base_url: "https://api.deepseek.com".to_string(),
             api_key: "sk-test".to_string(),
-            models: vec![],
+            ..Default::default()
         };
         let record = provider_record(&provider);
         assert_eq!(record.id, "deepseek");

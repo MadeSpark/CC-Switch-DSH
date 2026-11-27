@@ -421,6 +421,11 @@ export function TraeCnPage() {
                         <div className="mt-1 truncate font-mono text-caption text-fg-3">
                           {provider.baseUrl}
                         </div>
+                        {(provider.notes || provider.websiteUrl) && (
+                          <div className="mt-0.5 truncate text-caption text-fg-3">
+                            {provider.notes || provider.websiteUrl}
+                          </div>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <Button
@@ -452,7 +457,12 @@ export function TraeCnPage() {
                       {provider.models.map((model) => (
                         <span
                           key={model.id}
-                          className="rounded-control border border-border bg-subtle px-2 py-0.5 text-caption text-fg-2"
+                          className={cn(
+                            "rounded-control border px-2 py-0.5 text-caption",
+                            model.id === provider.defaultModel
+                              ? "border-border-strong bg-subtle text-fg-1"
+                              : "border-border bg-subtle text-fg-2",
+                          )}
                           title={[
                             model.id,
                             model.contextWindow

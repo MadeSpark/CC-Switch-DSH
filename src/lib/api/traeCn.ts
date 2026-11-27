@@ -17,8 +17,16 @@ export interface TraeModelConfig {
 export interface TraeProvider {
   id: string;
   name: string;
+  /** 供应商官网，列表卡片与 API Key 说明用。 */
+  websiteUrl?: string;
+  /** 备注。 */
+  notes?: string;
   baseUrl: string;
   apiKey: string;
+  /** 默认模型：写入 Trae 时排在最前。 */
+  defaultModel?: string;
+  /** 测速面板里手工加过的请求地址。 */
+  endpointCandidates?: string[];
   models: TraeModelConfig[];
 }
 

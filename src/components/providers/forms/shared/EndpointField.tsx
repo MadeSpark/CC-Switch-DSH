@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { FormLabel } from "@/components/ui/form";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { HelpTip } from "@/components/ui/help-tip";
 import { Zap } from "lucide-react";
@@ -41,9 +41,9 @@ export function EndpointField({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-0.5">
-          <FormLabel htmlFor={id} className={REQUIRED_LABEL}>
+          <Label htmlFor={id} className={REQUIRED_LABEL}>
             {label}
-          </FormLabel>
+          </Label>
           {help ? (
             <HelpTip title={label}>{help.replace(/^💡\s*/u, "")}</HelpTip>
           ) : null}
