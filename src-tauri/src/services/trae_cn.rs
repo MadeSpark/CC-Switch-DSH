@@ -1102,6 +1102,7 @@ pub fn read_cached_models() -> Result<std::collections::HashMap<String, CachedMo
 // 应用（同步到 Trae）
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
 struct DesiredModel {
     model_name: String,
     display_name: String,
@@ -1625,6 +1626,49 @@ mod tests {
             upstream_endpoint("https://api.example.com/v1", API_FORMAT_ANTHROPIC),
             "https://api.example.com/v1/messages"
         );
+    }
+
+    fn provider_with_format(api_format: &str) -> TraeProvider {
+        TraeProvider {
+            id: "claude".to_string(),
+            name: "Claude".to_string(),
+            base_url: "https://api.anthropic.com".to_string(),
+            api_key: "sk-ant".to_string(),
+            api_format: api_format.to_string(),
+            models: vec![TraeModel {
+                id: "claude-sonnet-5-5".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn direct_mode_keeps_api_format_and_endpoint() {
+        let desired = build_desired(
+            MODE_DIRECT,
+            &[provider_with_format(API_FORMAT_ANTHROPIC)],
+            None,
+            "http://127.0.0.1:8787/trae-cn",
+        )
+        .expect("direct mode should accept anthropic providers");
+        assert_eq!(desired.len(), 1);
+        assert_eq!(desired[0].api_format, API_FORMAT_ANTHROPIC);
+        assert_eq!(desired[0].base_url, "https://api.anthropic.com/v1/messages");
+        assert_eq!(desired[0].api_key, "sk-ant");
+    }
+
+    #[test]
+    fn route_mode_rejects_non_openai_formats() {
+        let error = build_desired(
+            MODE_ROUTE,
+            &[provider_with_format(API_FORMAT_ANTHROPIC)],
+            Some("claude"),
+            "http://127.0.0.1:8787/trae-cn",
+        )
+        .expect_err("route mode must reject non OpenAI Chat providers");
+        let message = format!("{error:?}");
+        assert!(message.contains("OpenAI Chat Completions"), "{message}");
     }
 
     #[test]

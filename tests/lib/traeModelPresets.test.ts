@@ -47,6 +47,33 @@ describe("applyPresetToTraeModel", () => {
     expect(next).not.toHaveProperty("temperature");
   });
 
+  it("reads the level map shape that presets actually store", () => {
+    const next = applyPresetToTraeModel(base, {
+      contextWindow: 256000,
+      maxOutputTokens: 128000,
+      extraParams: {
+        input: ["text", "image"],
+        reasoningEfforts: { off: null, low: "low", high: "high", max: "max" },
+      },
+    });
+
+    expect(next.contextWindow).toBe(256000);
+    expect(next.maxOutputTokens).toBe(128000);
+    // null 值表达不了，跳过；其余按预设顺序去重。
+    expect(next.reasoningEfforts).toEqual(["low", "high", "max"]);
+    expect(next.reasoningParameter).toBe("reasoning_effort");
+  });
+
+  it("keeps levels untouched when the preset does not describe any", () => {
+    const next = applyPresetToTraeModel(base, {
+      contextWindow: 64000,
+      extraParams: { input: ["text"] },
+    });
+
+    expect(next.contextWindow).toBe(64000);
+    expect(next.reasoningEfforts).toEqual(["low", "high"]);
+  });
+
   it("clears the reasoning parameter when the preset asks for an empty one", () => {
     const next = applyPresetToTraeModel(base, {
       extraParams: { reasoningParameter: "  " },
