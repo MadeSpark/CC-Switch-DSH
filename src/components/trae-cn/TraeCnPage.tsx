@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
 import {
   traeCnApi,
+  type TraeApiFormat,
   type TraeCnMode,
   type TraeCnState,
   type TraeModelConfig,
@@ -59,6 +60,7 @@ function toProvider(provider: TraeProvider): Provider {
     settingsConfig: {
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
+      apiFormat: provider.apiFormat ?? "openai",
       models: provider.models,
       defaultModel: provider.defaultModel,
       endpointCandidates: provider.endpointCandidates,
@@ -69,6 +71,7 @@ function toProvider(provider: TraeProvider): Provider {
 interface TraeConfigPayload {
   baseUrl?: string;
   apiKey?: string;
+  apiFormat?: TraeApiFormat;
   models?: TraeModelConfig[];
   defaultModel?: string;
   endpointCandidates?: string[];
@@ -89,6 +92,7 @@ function fromFormValues(
     iconColor: values.iconColor?.trim() ?? "",
     baseUrl: config.baseUrl?.trim() ?? "",
     apiKey: config.apiKey?.trim() ?? "",
+    apiFormat: config.apiFormat ?? "openai",
     defaultModel: config.defaultModel ?? "",
     endpointCandidates: config.endpointCandidates ?? [],
     models: config.models ?? [],

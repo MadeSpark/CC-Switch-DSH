@@ -30,9 +30,10 @@ use crate::services::proxy::ProxyService;
 
 /// providers / usage 日志里用的应用标识。
 pub const APP_TYPE: &str = "trae-cn";
-/// Trae 里自定义模型固定的 provider 名。
-const MODEL_PROVIDER: &str = "custom_openai_compatible";
-const MODEL_NAME_PREFIX: &str = "custom_openai_compatible//";
+/// Trae 自定义模型支持的三种协议（和官方 UI 的「API 格式」一一对应）。
+pub const API_FORMAT_OPENAI: &str = "openai";
+pub const API_FORMAT_RESPONSES: &str = "responses";
+pub const API_FORMAT_ANTHROPIC: &str = "anthropic";
 /// Trae 官方 API 的 CN 网关。
 const TRAE_API_HOST: &str = "https://trae-api-cn.mchost.guru";
 /// 本地代理给 Trae 用的路径前缀（base_url 里带）。
@@ -46,6 +47,42 @@ const SETTING_LAST_APPLIED_AT: &str = "trae_cn_last_applied_at";
 pub const MODE_DIRECT: &str = "direct";
 pub const MODE_ROUTE: &str = "route";
 pub const MODE_AGGREGATE: &str = "aggregate";
+
+/// 把外部传入的格式（含历史别名）归一到三种协议之一；空值视为 OpenAI。
+pub fn normalize_api_format(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "custom_anthropic_compatible" => API_FORMAT_ANTHROPIC.to_string(),
+        "responses" | "response" | "custom_response_compatible" => API_FORMAT_RESPONSES.to_string(),
+        _ => API_FORMAT_OPENAI.to_string(),
+    }
+}
+
+/// Trae 自定义模型请求体里的 `provider` 字段。
+fn model_provider(api_format: &str) -> &'static str {
+    match api_format {
+        API_FORMAT_ANTHROPIC => "custom_anthropic_compatible",
+        API_FORMAT_RESPONSES => "custom_response_compatible",
+        _ => "custom_openai_compatible",
+    }
+}
+
+/// 供应商 base URL 后面要补的协议路径（和 Trae 官方 UI 一致）。
+fn api_endpoint_path(api_format: &str) -> &'static str {
+    match api_format {
+        API_FORMAT_ANTHROPIC => "/v1/messages",
+        API_FORMAT_RESPONSES => "/responses",
+        _ => "/chat/completions",
+    }
+}
+
+/// 没填思考参数名时，按协议给 Trae 的默认值。
+fn default_reasoning_parameter(api_format: &str) -> &'static str {
+    match api_format {
+        API_FORMAT_ANTHROPIC => "output_config.effort",
+        API_FORMAT_RESPONSES => "reasoning.effort",
+        _ => "reasoning_effort",
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 数据模型
@@ -105,6 +142,9 @@ pub struct TraeProvider {
     pub base_url: String,
     #[serde(default)]
     pub api_key: String,
+    /// API 格式：openai / responses / anthropic；空值按 openai 处理。
+    #[serde(default)]
+    pub api_format: String,
     /// 默认模型：写入 Trae 时排在模型列表最前。空 = 保持配置顺序。
     #[serde(default)]
     pub default_model: String,
@@ -502,6 +542,7 @@ fn normalize_provider(provider: &TraeProvider) -> Result<TraeProvider, AppError>
         icon_color: provider.icon_color.trim().to_string(),
         base_url: normalize_base_url(&provider.base_url)?,
         api_key: api_key.to_string(),
+        api_format: normalize_api_format(&provider.api_format),
         default_model: provider.default_model.trim().to_string(),
         endpoint_candidates,
         models,
@@ -516,6 +557,7 @@ fn provider_to_settings(provider: &TraeProvider) -> Value {
         "iconColor": provider.icon_color,
         "baseURL": provider.base_url,
         "apiKey": provider.api_key,
+        "apiFormat": provider.api_format,
         "defaultModel": provider.default_model,
         "endpointCandidates": provider.endpoint_candidates,
         "models": provider.models,
@@ -529,6 +571,12 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let api_format = normalize_api_format(
+        settings
+            .get("apiFormat")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
     let website_url = settings
         .get("websiteUrl")
         .and_then(Value::as_str)
@@ -571,6 +619,7 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
         icon_color,
         base_url,
         api_key,
+        api_format,
         default_model,
         endpoint_candidates,
         models,
@@ -789,7 +838,7 @@ fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-fn config_detail(model: &TraeModel) -> Value {
+fn config_detail(model: &TraeModel, api_format: &str) -> Value {
     let mut hyper = Map::new();
     if let Some(context) = model.context_window {
         hyper.insert("prompt_max_tokens".to_string(), json!(context));
@@ -809,7 +858,7 @@ fn config_detail(model: &TraeModel) -> Value {
         let parameter = model
             .reasoning_parameter
             .clone()
-            .unwrap_or_else(|| "reasoning_effort".to_string());
+            .unwrap_or_else(|| default_reasoning_parameter(api_format).to_string());
         hyper.insert(
             "reasoning_param".to_string(),
             json!({
@@ -833,9 +882,10 @@ fn model_payload(
     api_key: &str,
     base_url: &str,
     model: &TraeModel,
+    api_format: &str,
 ) -> Value {
     json!({
-        "provider": MODEL_PROVIDER,
+        "provider": model_provider(api_format),
         "model_name": model_name,
         "ak": api_key,
         "is_custom": true,
@@ -844,7 +894,7 @@ fn model_payload(
         "region": "",
         "base_url": base_url,
         "display_name": display_name,
-        "config_detail": config_detail(model),
+        "config_detail": config_detail(model, api_format),
         // Trae 官方 UI 在没有思考等级时会显式清掉旧的 reasoning_param。
         "clearReasoningParam": model.reasoning_efforts.is_empty(),
     })
@@ -894,8 +944,16 @@ async fn add_custom_model(
     api_key: &str,
     base_url: &str,
     model: &TraeModel,
+    api_format: &str,
 ) -> Result<(), AppError> {
-    let payload = model_payload(model_name, display_name, api_key, base_url, model);
+    let payload = model_payload(
+        model_name,
+        display_name,
+        api_key,
+        base_url,
+        model,
+        api_format,
+    );
     call_api(auth, "/api/ide/v1/add_custom_model", &payload).await
 }
 
@@ -907,8 +965,16 @@ async fn update_custom_model(
     api_key: &str,
     base_url: &str,
     model: &TraeModel,
+    api_format: &str,
 ) -> Result<(), AppError> {
-    let mut payload = model_payload(model_name, display_name, api_key, base_url, model);
+    let mut payload = model_payload(
+        model_name,
+        display_name,
+        api_key,
+        base_url,
+        model,
+        api_format,
+    );
     if let Value::Object(object) = &mut payload {
         object.insert("action".to_string(), json!("update"));
         object.insert("id".to_string(), json!(id));
@@ -935,7 +1001,7 @@ pub(crate) struct CachedModel {
 }
 
 fn strip_model_prefix(name: &str) -> &str {
-    name.strip_prefix(MODEL_NAME_PREFIX).unwrap_or(name)
+    name.rsplit("//").next().unwrap_or(name)
 }
 
 fn collect_cached_models(map: &Value, out: &mut std::collections::HashMap<String, CachedModel>) {
@@ -1041,26 +1107,52 @@ struct DesiredModel {
     display_name: String,
     base_url: String,
     api_key: String,
+    api_format: String,
     provider_id: String,
     model: TraeModel,
     signature: String,
 }
 
-fn signature(display_name: &str, base_url: &str, api_key: &str, model: &TraeModel) -> String {
+fn signature(
+    display_name: &str,
+    base_url: &str,
+    api_key: &str,
+    api_format: &str,
+    model: &TraeModel,
+) -> String {
     let payload = json!({
         "displayName": display_name,
         "baseUrl": base_url,
         "ak": api_key,
+        "apiFormat": api_format,
         "model": model,
     });
     let text = payload.to_string();
     format!("{:016x}", fnv1a64(text.as_bytes()))
 }
 
-/// 直连模式下 Trae 直接请求供应商地址。
-fn upstream_chat_url(base_url: &str) -> String {
-    crate::proxy::custom_apps::custom_chat_completions_url(base_url)
-        .unwrap_or_else(|| base_url.to_string())
+/// 直连模式下 Trae 直接请求供应商地址：按 API 格式补齐协议路径。
+fn upstream_endpoint(base_url: &str, api_format: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if api_format == API_FORMAT_OPENAI {
+        return crate::proxy::custom_apps::custom_chat_completions_url(base)
+            .unwrap_or_else(|| base.to_string());
+    }
+    let path = api_endpoint_path(api_format);
+    if base.ends_with(path) {
+        return base.to_string();
+    }
+    // base URL 可能还带着旧格式的后缀（比如从 OpenAI 切到 Anthropic）。
+    for other in ["/chat/completions", "/v1/messages", "/responses"] {
+        if let Some(stripped) = base.strip_suffix(other) {
+            return upstream_endpoint(stripped, api_format);
+        }
+    }
+    // 用户按官方占位习惯填到 /v1 时，Anthropic 只补 /messages。
+    if api_format == API_FORMAT_ANTHROPIC && (base.ends_with("/v1") || base.ends_with("/v1beta")) {
+        return format!("{base}/messages");
+    }
+    format!("{base}{path}")
 }
 
 fn build_desired(
@@ -1090,6 +1182,21 @@ fn build_desired(
     };
 
     for provider in selected {
+        let provider_format = normalize_api_format(&provider.api_format);
+        // 本机代理对外只实现 OpenAI Chat Completions：路由 / 聚合模式下
+        // Trae 侧固定按 OpenAI 写，避免它去请求不存在的 /v1/messages。
+        if mode != MODE_DIRECT && provider_format != API_FORMAT_OPENAI {
+            return Err(AppError::InvalidInput(format!(
+                "路由 / 聚合模式只支持 OpenAI Chat Completions 格式的供应商；「{}」请改用直连模式，或把供应商地址换成 OpenAI 兼容接口",
+                provider.name
+            )));
+        }
+        let api_format = if mode == MODE_DIRECT {
+            provider_format.clone()
+        } else {
+            API_FORMAT_OPENAI.to_string()
+        };
+
         // 默认模型排第一：Trae 的模型选择器按写入顺序展示，这样「默认」就是第一个。
         let default_model = provider.default_model.trim();
         let mut ordered: Vec<&TraeModel> = Vec::with_capacity(provider.models.len());
@@ -1118,7 +1225,7 @@ fn build_desired(
                     }
                     (
                         model.id.clone(),
-                        upstream_chat_url(&provider.base_url),
+                        upstream_endpoint(&provider.base_url, &api_format),
                         provider.api_key.clone(),
                     )
                 }
@@ -1158,11 +1265,12 @@ fn build_desired(
             used_names.insert(model_name.clone());
             used_display.insert(display_name.clone());
             desired.push(DesiredModel {
-                signature: signature(&display_name, &base_url, &api_key, model),
+                signature: signature(&display_name, &base_url, &api_key, &api_format, model),
                 model_name,
                 display_name,
                 base_url,
                 api_key,
+                api_format: api_format.clone(),
                 provider_id: provider.id.clone(),
                 model: model.clone(),
             });
@@ -1245,6 +1353,7 @@ pub async fn apply(
                     &entry.api_key,
                     &entry.base_url,
                     &entry.model,
+                    &entry.api_format,
                 )
                 .await
                 .map_err(|error| {
@@ -1290,6 +1399,7 @@ pub async fn apply(
             &entry.api_key,
             &entry.base_url,
             &entry.model,
+            &entry.api_format,
         )
         .await
         .map_err(|error| {
@@ -1431,8 +1541,9 @@ mod tests {
             "sk-test",
             "http://127.0.0.1:8787/trae-cn/agg/abc/v1/chat/completions",
             &model,
+            API_FORMAT_OPENAI,
         );
-        assert_eq!(payload["provider"], MODEL_PROVIDER);
+        assert_eq!(payload["provider"], "custom_openai_compatible");
         assert_eq!(payload["is_custom"], true);
         assert_eq!(payload["config_detail"]["max_turn"], 500);
         assert_eq!(
@@ -1442,6 +1553,77 @@ mod tests {
         assert_eq!(
             payload["config_detail"]["model_hyper_params"]["reasoning_param"]["parameter"],
             "reasoning_effort"
+        );
+    }
+
+    #[test]
+    fn payload_uses_protocol_specific_provider_and_reasoning_default() {
+        let model = TraeModel {
+            id: "claude-sonnet".to_string(),
+            reasoning_efforts: vec!["low".to_string()],
+            ..Default::default()
+        };
+        let anthropic = model_payload(
+            "claude-sonnet",
+            "Claude",
+            "sk-test",
+            "https://api.anthropic.com/v1/messages",
+            &model,
+            API_FORMAT_ANTHROPIC,
+        );
+        assert_eq!(anthropic["provider"], "custom_anthropic_compatible");
+        assert_eq!(
+            anthropic["config_detail"]["model_hyper_params"]["reasoning_param"]["parameter"],
+            "output_config.effort"
+        );
+
+        let responses = model_payload(
+            "gpt-5",
+            "GPT-5",
+            "sk-test",
+            "https://api.openai.com/v1/responses",
+            &model,
+            API_FORMAT_RESPONSES,
+        );
+        assert_eq!(responses["provider"], "custom_response_compatible");
+        assert_eq!(
+            responses["config_detail"]["model_hyper_params"]["reasoning_param"]["parameter"],
+            "reasoning.effort"
+        );
+    }
+
+    #[test]
+    fn upstream_endpoint_matches_api_format() {
+        assert_eq!(
+            upstream_endpoint("https://api.deepseek.com/v1", API_FORMAT_OPENAI),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            upstream_endpoint("https://api.anthropic.com", API_FORMAT_ANTHROPIC),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            upstream_endpoint(
+                "https://api.anthropic.com/v1/messages",
+                API_FORMAT_ANTHROPIC
+            ),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            upstream_endpoint("https://api.openai.com/v1", API_FORMAT_RESPONSES),
+            "https://api.openai.com/v1/responses"
+        );
+        // 切换格式时替换旧后缀，而不是叠加。
+        assert_eq!(
+            upstream_endpoint(
+                "https://api.example.com/v1/chat/completions",
+                API_FORMAT_ANTHROPIC
+            ),
+            "https://api.example.com/v1/messages"
+        );
+        assert_eq!(
+            upstream_endpoint("https://api.example.com/v1", API_FORMAT_ANTHROPIC),
+            "https://api.example.com/v1/messages"
         );
     }
 

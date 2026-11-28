@@ -14,6 +14,8 @@ export interface TraeModelConfig {
   reasoningEfforts: string[];
 }
 
+export type TraeApiFormat = "openai" | "responses" | "anthropic";
+
 export interface TraeProvider {
   id: string;
   name: string;
@@ -27,6 +29,8 @@ export interface TraeProvider {
   iconColor?: string;
   baseUrl: string;
   apiKey: string;
+  /** API 格式：OpenAI Chat Completions / OpenAI Responses / Anthropic Messages。 */
+  apiFormat?: TraeApiFormat;
   /** 默认模型：写入 Trae 时排在最前。 */
   defaultModel?: string;
   /** 测速面板里手工加过的请求地址。 */

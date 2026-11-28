@@ -38,12 +38,22 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { EndpointCandidate } from "@/types";
-import type { TraeModelConfig } from "@/lib/api/traeCn";
+import type { TraeApiFormat, TraeModelConfig } from "@/lib/api/traeCn";
+import { applyPresetToTraeModel } from "@/lib/traeModelPresets";
+import { ModelPresetMatchDialog } from "@/components/model-presets/ModelPresetMatchDialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { ProviderFormProps } from "./ProviderForm";
 
 interface TraeConfig {
   baseUrl?: string;
   apiKey?: string;
+  apiFormat?: TraeApiFormat;
   models?: TraeModelConfig[];
   defaultModel?: string;
   endpointCandidates?: string[];
@@ -65,6 +75,20 @@ const TRAE_REASONING_LEVELS = [
   "default",
 ] as const;
 
+/** Trae 官方「API 格式」下拉的三种协议，顺序和官方 UI 一致。 */
+const TRAE_API_FORMATS: readonly TraeApiFormat[] = [
+  "openai",
+  "responses",
+  "anthropic",
+];
+
+/** 没填思考参数名时，各协议在 Trae 里的默认值。 */
+function defaultReasoningParameter(apiFormat: TraeApiFormat): string {
+  if (apiFormat === "anthropic") return "output_config.effort";
+  if (apiFormat === "responses") return "reasoning.effort";
+  return "reasoning_effort";
+}
+
 /**
  * 模型行栅格：照 Codex 模型目录的排法（一行一列，md+ 才分栏），Trae 多一列
  * 「最大输出」——它的 config_detail 里 max_tokens 和 prompt_max_tokens 是分开的。
@@ -82,7 +106,7 @@ function emptyModel(): ModelRow {
     name: "",
     contextWindow: null,
     maxOutputTokens: null,
-    reasoningParameter: "reasoning_effort",
+    reasoningParameter: "",
     reasoningEfforts: [],
   };
 }
@@ -95,7 +119,7 @@ function toRows(models: TraeModelConfig[]): ModelRow[] {
     name: model.name ?? "",
     contextWindow: model.contextWindow ?? null,
     maxOutputTokens: model.maxOutputTokens ?? null,
-    reasoningParameter: model.reasoningParameter ?? "reasoning_effort",
+    reasoningParameter: model.reasoningParameter ?? "",
     reasoningEfforts: Array.isArray(model.reasoningEfforts)
       ? model.reasoningEfforts
       : [],
@@ -119,10 +143,12 @@ function readConfig(value: unknown): TraeConfig {
 function TraeReasoningEditor({
   efforts,
   parameter,
+  parameterPlaceholder = "reasoning_effort",
   onChange,
 }: {
   efforts: string[];
   parameter?: string | null;
+  parameterPlaceholder?: string;
   onChange: (patch: {
     reasoningEfforts?: string[];
     reasoningParameter?: string;
@@ -209,7 +235,7 @@ function TraeReasoningEditor({
               </span>
               <Input
                 value={parameter ?? ""}
-                placeholder="reasoning_effort"
+                placeholder={parameterPlaceholder}
                 onChange={(event) =>
                   onChange({ reasoningParameter: event.target.value })
                 }
@@ -250,6 +276,9 @@ export function TraeCnProviderForm({
   const [presetId, setPresetId] = useState("custom");
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl ?? "");
   const [apiKey, setApiKey] = useState(initial.apiKey ?? "");
+  const [apiFormat, setApiFormat] = useState<TraeApiFormat>(
+    initial.apiFormat ?? "openai",
+  );
   const [defaultModel, setDefaultModel] = useState(initial.defaultModel ?? "");
   const [endpointCandidates, setEndpointCandidates] = useState<string[]>(
     initial.endpointCandidates ?? [],
@@ -261,6 +290,7 @@ export function TraeCnProviderForm({
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [speedTestOpen, setSpeedTestOpen] = useState(false);
+  const [presetMatchOpen, setPresetMatchOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const form = useForm<ProviderFormData>({
@@ -314,6 +344,7 @@ export function TraeCnProviderForm({
       websiteUrl: draft.websiteUrl,
     });
     setBaseUrl(draft.baseUrl);
+    setApiFormat("openai");
     setDefaultModel(draft.defaultModel);
     setRows(toRows(draft.models));
     setError(null);
@@ -391,7 +422,7 @@ export function TraeCnProviderForm({
               maxOutputTokens: row.maxOutputTokens ?? null,
               reasoningParameter:
                 row.reasoningEfforts.length > 0
-                  ? (row.reasoningParameter ?? "reasoning_effort")
+                  ? row.reasoningParameter?.trim() || null
                   : null,
               reasoningEfforts: row.reasoningEfforts,
             }))
@@ -409,6 +440,7 @@ export function TraeCnProviderForm({
           const config: TraeConfig = {
             baseUrl: baseUrl.trim(),
             apiKey: apiKey.trim(),
+            apiFormat,
             models,
             defaultModel: models.some((model) => model.id === defaultModel)
               ? defaultModel
@@ -478,6 +510,44 @@ export function TraeCnProviderForm({
             onManageClick={() => setSpeedTestOpen(true)}
           />
 
+          <div className="space-y-2">
+            <div className="flex items-center gap-0.5">
+              <Label htmlFor="trae-cn-api-format">
+                {t("traeCn.form.apiFormat", { defaultValue: "API 格式" })}
+              </Label>
+              <HelpTip
+                title={t("traeCn.form.apiFormat", { defaultValue: "API 格式" })}
+              >
+                {t("traeCn.form.apiFormatHint", {
+                  defaultValue:
+                    "决定 Trae 用哪种协议请求这家：OpenAI Chat Completions 会补 /chat/completions，Responses 补 /responses，Anthropic 补 /v1/messages。路由 / 聚合模式只支持 OpenAI Chat Completions。",
+                })}
+              </HelpTip>
+            </div>
+            <Select
+              value={apiFormat}
+              onValueChange={(value) => setApiFormat(value as TraeApiFormat)}
+            >
+              <SelectTrigger id="trae-cn-api-format" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TRAE_API_FORMATS.map((format) => (
+                  <SelectItem key={format} value={format}>
+                    {t(`traeCn.form.apiFormat_${format}`, {
+                      defaultValue:
+                        format === "openai"
+                          ? "OpenAI Chat Completions"
+                          : format === "responses"
+                            ? "OpenAI Responses API"
+                            : "Anthropic Messages",
+                    })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           <div className="space-y-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between gap-3">
@@ -497,6 +567,18 @@ export function TraeCnProviderForm({
                   </HelpTip>
                 </div>
                 <div className="flex flex-wrap justify-end gap-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7"
+                    disabled={configuredIds.length === 0}
+                    onClick={() => setPresetMatchOpen(true)}
+                  >
+                    {t("modelPresets.match.open", {
+                      defaultValue: "一键匹配预设",
+                    })}
+                  </Button>
                   <FetchedModelPicker
                     models={fetchedModels}
                     configuredModelIds={configuredIds}
@@ -633,6 +715,7 @@ export function TraeCnProviderForm({
                   <TraeReasoningEditor
                     efforts={row.reasoningEfforts}
                     parameter={row.reasoningParameter}
+                    parameterPlaceholder={defaultReasoningParameter(apiFormat)}
                     onChange={(patch) => updateRow(row.rowKey, patch)}
                   />
                   <Button
@@ -654,6 +737,18 @@ export function TraeCnProviderForm({
               ))}
             </div>
           </div>
+
+          {presetMatchOpen && (
+            <ModelPresetMatchDialog
+              models={rows}
+              applyPreset={(row, params) => ({
+                ...applyPresetToTraeModel(row, params),
+                rowKey: row.rowKey,
+              })}
+              onApply={setRows}
+              onClose={() => setPresetMatchOpen(false)}
+            />
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center gap-0.5">

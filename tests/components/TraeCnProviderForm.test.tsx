@@ -27,6 +27,7 @@ function renderForm(onSubmit: (values: ProviderFormValues) => void) {
           settingsConfig: {
             baseUrl: "https://api.deepseek.com/v1",
             apiKey: "sk-test",
+            apiFormat: "anthropic",
             defaultModel: "deepseek-v4-pro",
             endpointCandidates: [],
             models: [
@@ -60,6 +61,12 @@ describe("Trae CN provider form", () => {
     ).toBe("https://api.deepseek.com/v1");
     expect(screen.getByText("最大上下文")).toBeInTheDocument();
     expect(screen.getByText("最大输出")).toBeInTheDocument();
+    expect(
+      container.querySelector("#trae-cn-api-format")?.textContent,
+    ).toContain("Anthropic Messages");
+    expect(
+      screen.getByRole("button", { name: "一键匹配预设" }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -70,6 +77,7 @@ describe("Trae CN provider form", () => {
     expect(settings).toMatchObject({
       baseUrl: "https://api.deepseek.com/v1",
       apiKey: "sk-test",
+      apiFormat: "anthropic",
       defaultModel: "deepseek-v4-pro",
     });
     expect(settings.models).toHaveLength(1);
