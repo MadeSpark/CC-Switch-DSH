@@ -1329,13 +1329,18 @@
     "appliedTitle": "CC Switch 写进 Trae 的模型",
     "appliedCount": "已写入 {{count}} 个模型",
     "lastApplied": "上次应用 {{time}}",
-    "dirtyHint": "配置有改动，点右上角「应用到 Trae」后才会在 Trae 里生效。",
+    "sync": {
+      "syncing": "正在同步到 Trae…",
+      "awaitLogin": "配置已保存，等 Trae 登录后自动同步。",
+      "failed": "同步到 Trae 失败，可点右上角「重新同步」。",
+      "resync": "重新同步"
+    },
     "restartHint": "写完后请在 Trae CN 里重新打开模型选择器（必要时重启 Trae）才能看到新模型。",
     "clear": "全部移除",
     "clearTitle": "从 Trae 移除全部模型",
     "clearMessage": "会删除 CC Switch 之前写进 Trae 的所有自定义模型（不影响你自己手动加的模型）。",
     "deleteTitle": "删除供应商",
-    "deleteMessage": "删除「{{name}}」？已写入 Trae 的模型需要重新应用才会清理。",
+    "deleteMessage": "删除「{{name}}」？它写进 Trae 的模型会一并清理。",
     "applied": {
       "pendingId": "待 Trae 回写 ID"
     },
@@ -1366,6 +1371,7 @@
     "toast": {
       "saved": "供应商已保存",
       "applied": "已写入 Trae",
+      "synced": "已同步到 Trae",
       "cleared": "已从 Trae 移除 {{count}} 个模型"
     },
     "form": {
@@ -1394,7 +1400,7 @@
       "maxOutput": "最大输出（留空＝Trae 默认）",
       "reasoningParam": "思考等级参数名",
       "reasoningEfforts": "思考等级（逗号分隔，留空＝不声明）",
-      "modelListHint": "改完记得点「应用到 Trae」才会写进 Trae。",
+      "modelListHint": "保存后会自动同步到 Trae，失败时页面上会出现「重新同步」。",
       "defaultModelHint": "写入 Trae 时排在最前，Trae 的模型选择器里第一个就是它。留空则按上面的顺序。",
       "defaultModelPlaceholder": "例如: deepseek-v4.1-flash",
       "nameRequired": "请填写名称"

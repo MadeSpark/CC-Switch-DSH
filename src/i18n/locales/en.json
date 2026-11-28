@@ -1329,13 +1329,18 @@
     "appliedTitle": "Models CC Switch wrote to Trae",
     "appliedCount": "{{count}} models applied",
     "lastApplied": "Last applied {{time}}",
-    "dirtyHint": "You have unsaved changes. Click \"Apply to Trae\" in the top right to make them effective in Trae.",
+    "sync": {
+      "syncing": "Syncing to Trae…",
+      "awaitLogin": "Saved. It will sync automatically once Trae is signed in.",
+      "failed": "Sync to Trae failed. Click \"Resync\" in the top right to retry.",
+      "resync": "Resync"
+    },
     "restartHint": "Reopen the model picker in Trae CN (restart Trae if needed) to see the new models.",
     "clear": "Remove all",
     "clearTitle": "Remove all models from Trae",
     "clearMessage": "Deletes every custom model CC Switch wrote to Trae. Models you added manually are untouched.",
     "deleteTitle": "Delete provider",
-    "deleteMessage": "Delete \"{{name}}\"? Models already written to Trae are cleaned up the next time you apply.",
+    "deleteMessage": "Delete \"{{name}}\"? The models it wrote to Trae are cleaned up at the same time.",
     "applied": {
       "pendingId": "Waiting for Trae to report ID"
     },
@@ -1366,6 +1371,7 @@
     "toast": {
       "saved": "Provider saved",
       "applied": "Written to Trae",
+      "synced": "Synced to Trae",
       "cleared": "Removed {{count}} models from Trae"
     },
     "form": {
@@ -1394,7 +1400,7 @@
       "maxOutput": "Max output (empty = Trae default)",
       "reasoningParam": "Reasoning parameter name",
       "reasoningEfforts": "Reasoning levels (comma separated, empty = don't declare)",
-      "modelListHint": "Click Apply to Trae to write the changes into Trae.",
+      "modelListHint": "Changes sync to Trae automatically after saving; a \"Resync\" button appears if it fails.",
       "defaultModelHint": "Written first, so it tops Trae's model picker. Leave empty to keep the order above.",
       "defaultModelPlaceholder": "e.g. deepseek-v4.1-flash",
       "nameRequired": "Enter a name"

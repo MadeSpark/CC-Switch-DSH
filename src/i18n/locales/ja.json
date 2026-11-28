@@ -1328,13 +1328,18 @@
     "appliedTitle": "CC Switch が Trae に書き込んだモデル",
     "appliedCount": "{{count}} 個のモデルを書き込み済み",
     "lastApplied": "最終適用 {{time}}",
-    "dirtyHint": "設定に変更があります。右上の「Trae に適用」を押すと Trae に反映されます。",
+    "sync": {
+      "syncing": "Trae に同期しています…",
+      "awaitLogin": "設定を保存しました。Trae にサインインすると自動で同期されます。",
+      "failed": "Trae への同期に失敗しました。右上の「再同期」で再試行できます。",
+      "resync": "再同期"
+    },
     "restartHint": "書き込み後、Trae CN でモデル選択画面を開き直してください（必要なら Trae を再起動）。",
     "clear": "すべて削除",
     "clearTitle": "Trae からすべてのモデルを削除",
     "clearMessage": "CC Switch が Trae に書き込んだカスタムモデルをすべて削除します（手動で追加したモデルは対象外）。",
     "deleteTitle": "プロバイダーを削除",
-    "deleteMessage": "「{{name}}」を削除しますか？Trae に書き込み済みのモデルは次回適用時に削除されます。",
+    "deleteMessage": "「{{name}}」を削除しますか？Trae に書き込んだモデルも同時に削除されます。",
     "applied": {
       "pendingId": "Trae の ID 書き戻し待ち"
     },
@@ -1365,6 +1370,7 @@
     "toast": {
       "saved": "プロバイダーを保存しました",
       "applied": "Trae に書き込みました",
+      "synced": "Trae に同期しました",
       "cleared": "Trae から {{count}} 個のモデルを削除しました"
     },
     "form": {
@@ -1393,7 +1399,7 @@
       "maxOutput": "最大出力（空＝Trae 既定）",
       "reasoningParam": "推論レベル引数名",
       "reasoningEfforts": "推論レベル（カンマ区切り、空＝宣言しない）",
-      "modelListHint": "「Trae に適用」を押すと Trae に反映されます。",
+      "modelListHint": "保存すると自動で Trae に同期されます。失敗した場合は「再同期」が表示されます。",
       "defaultModelHint": "書き込み時に先頭へ並ぶため、Trae のモデル選択肢の先頭になります。空欄なら上の順序のままです。",
       "defaultModelPlaceholder": "例: deepseek-v4.1-flash",
       "nameRequired": "名前を入力してください"

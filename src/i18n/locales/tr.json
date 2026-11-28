@@ -4885,13 +4885,18 @@
     "appliedTitle": "CC Switch'in Trae'ye yazdığı modeller",
     "appliedCount": "{{count}} model yazıldı",
     "lastApplied": "Son uygulama {{time}}",
-    "dirtyHint": "Değişiklikler var. Trae'de geçerli olması için sağ üstteki \"Trae'ye uygula\"ya tıklayın.",
+    "sync": {
+      "syncing": "Trae'ye eşitleniyor…",
+      "awaitLogin": "Kaydedildi. Trae'de oturum açıldığında otomatik olarak eşitlenecek.",
+      "failed": "Trae'ye eşitleme başarısız. Sağ üstteki \"Yeniden eşitle\" ile tekrar deneyin.",
+      "resync": "Yeniden eşitle"
+    },
     "restartHint": "Yazdıktan sonra yeni modelleri görmek için Trae CN'de model seçiciyi yeniden açın (gerekirse Trae'yi yeniden başlatın).",
     "clear": "Tümünü kaldır",
     "clearTitle": "Tüm modelleri Trae'den kaldır",
     "clearMessage": "CC Switch'in Trae'ye yazdığı tüm özel modeller silinir (elle ekledikleriniz etkilenmez).",
     "deleteTitle": "Sağlayıcıyı sil",
-    "deleteMessage": "\"{{name}}\" silinsin mi? Trae'ye yazılmış modeller bir sonraki uygulamada temizlenir.",
+    "deleteMessage": "\"{{name}}\" silinsin mi? Trae'ye yazdığı modeller de birlikte temizlenir.",
     "applied": {
       "pendingId": "Trae'nin kimlik bildirmesi bekleniyor"
     },
@@ -4922,6 +4927,7 @@
     "toast": {
       "saved": "Sağlayıcı kaydedildi",
       "applied": "Trae'ye yazıldı",
+      "synced": "Trae'ye eşitlendi",
       "cleared": "Trae'den {{count}} model kaldırıldı"
     },
     "form": {
@@ -4950,7 +4956,7 @@
       "maxOutput": "Maks. çıktı (boş = Trae varsayılanı)",
       "reasoningParam": "Akıl yürütme parametresi adı",
       "reasoningEfforts": "Akıl yürütme düzeyleri (virgülle, boş = bildirme)",
-      "modelListHint": "Değişikliklerin Trae'ye yazılması için \"Trae'ye uygula\" düğmesine basın.",
+      "modelListHint": "Kaydettikten sonra Trae'ye otomatik eşitlenir; başarısız olursa \"Yeniden eşitle\" düğmesi görünür.",
       "defaultModelHint": "Yazılırken en başa alınır, böylece Trae'nin model seçicide ilk sırada görünür. Boş bırakılırsa yukarıdaki sıra korunur.",
       "defaultModelPlaceholder": "ör. deepseek-v4.1-flash",
       "nameRequired": "Bir ad girin"

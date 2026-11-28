@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -100,17 +100,22 @@ export function TraeCnPage() {
   const [state, setState] = useState<TraeCnState | null>(null);
   const [providers, setProviders] = useState<TraeProvider[]>([]);
   const [loading, setLoading] = useState(true);
-  const [applying, setApplying] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [pending, setPending] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [editing, setEditing] = useState<TraeProvider | null>(null);
   const [deleting, setDeleting] = useState<TraeProvider | null>(null);
   const [clearing, setClearing] = useState(false);
   const [lastReport, setLastReport] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
+  /** 配置改了但还没写进 Trae：自动同步失败或正在等去抖。 */
+  const [needsSync, setNeedsSync] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncNonce, setSyncNonce] = useState(0);
+  const syncQueue = useRef({ running: false, again: false });
+  const bootSynced = useRef(false);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const refresh = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const [nextState, nextProviders] = await Promise.all([
         traeCnApi.getState(),
@@ -122,7 +127,7 @@ export function TraeCnPage() {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(message);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, []);
 
@@ -139,12 +144,136 @@ export function TraeCnPage() {
     [providers, activeProviderId],
   );
 
+  // 去抖后的同步读的是「最新」模式 / 路由供应商 / 供应商列表，用 ref 避开闭包里的旧值。
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const activeProviderIdRef = useRef(activeProviderId);
+  activeProviderIdRef.current = activeProviderId;
+  const providerCountRef = useRef(providers.length);
+  providerCountRef.current = providers.length;
+
+  /**
+   * 把「模式 + 全部供应商」对账进 Trae。自动同步与手动重试共用这一个入口：
+   * 同一时间只跑一个，跑的过程中再有改动就排队等这一次结束。
+   */
+  const runApplyRef = useRef<(silent: boolean) => Promise<void>>(
+    async () => undefined,
+  );
+
+  const runApply = useCallback(
+    async (silent: boolean) => {
+      if (syncQueue.current.running) {
+        syncQueue.current.again = true;
+        return;
+      }
+      syncQueue.current.running = true;
+      setSyncing(true);
+      setSyncError(null);
+      try {
+        // 供应商全删光了：把之前写进 Trae 的模型一并清掉，而不是报「没有供应商」。
+        if (providerCountRef.current === 0) {
+          const removed = await traeCnApi.clear();
+          setLastReport(null);
+          setNeedsSync(false);
+          if (!silent && removed > 0) {
+            toast.success(
+              t("traeCn.toast.cleared", {
+                defaultValue: "已从 Trae 移除 {{count}} 个模型",
+                count: removed,
+              }),
+            );
+          }
+          await refresh(true);
+          return;
+        }
+        const currentMode = modeRef.current;
+        const routeId =
+          currentMode === "direct" ? null : activeProviderIdRef.current;
+        const report = await traeCnApi.apply(currentMode, routeId);
+        setLastReport(
+          report.warnings.length > 0 ? report.warnings.join("\n") : null,
+        );
+        setNeedsSync(false);
+        const changed = report.added + report.updated + report.deleted;
+        if (!silent && changed > 0) {
+          toast.success(
+            t("traeCn.toast.synced", { defaultValue: "已同步到 Trae" }),
+          );
+        }
+        await refresh(true);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setNeedsSync(true);
+        setSyncError(message);
+        if (!silent) toast.error(message);
+      } finally {
+        syncQueue.current.running = false;
+        setSyncing(false);
+        if (syncQueue.current.again) {
+          syncQueue.current.again = false;
+          void runApplyRef.current(true);
+        }
+      }
+    },
+    [refresh, t],
+  );
+  runApplyRef.current = runApply;
+
+  /** 记一次「需要同步」：去抖后自动跑，失败则保留可点「重新同步」。 */
+  const requestSync = useCallback(() => {
+    setNeedsSync(true);
+    setSyncNonce((value) => value + 1);
+  }, []);
+
+  const signedIn = Boolean(state?.auth?.signedIn);
+  /** 已经处理过的请求序号：失败后不自动重试，等用户点「重新同步」。 */
+  const syncedNonce = useRef(0);
+
+  useEffect(() => {
+    // 未登录时只记「待同步」，登录后再补；失败过就等用户点「重新同步」，不自动重试。
+    if (!needsSync || !signedIn) return;
+    if (syncedNonce.current === syncNonce) return;
+    const timer = window.setTimeout(() => {
+      syncedNonce.current = syncNonce;
+      void runApply(false);
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [needsSync, signedIn, syncNonce, runApply]);
+
+  // 路由模式必须有一个可用的供应商（比如删掉了当前路由的那家）：没有就落到第一个。
+  useEffect(() => {
+    if (!state || state.mode !== "route" || providers.length === 0) return;
+    const current = state.activeProviderId;
+    if (current && providers.some((provider) => provider.id === current)) return;
+    const fallback = providers[0].id;
+    void (async () => {
+      try {
+        const updated = await traeCnApi.setMode("route", fallback);
+        setState(updated);
+        requestSync();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        toast.error(message);
+      }
+    })();
+  }, [state, providers, requestSync]);
+
+  // 打开页面时补一次：Trae 里可能少写/多写了模型，未登录就先不动。
+  useEffect(() => {
+    if (bootSynced.current || loading || !state) return;
+    if (!state.auth?.signedIn) return;
+    const appliedCount = state.applied?.length ?? 0;
+    if (providers.length === 0 && appliedCount === 0) return;
+    bootSynced.current = true;
+    void runApply(true);
+  }, [loading, state, providers.length, runApply]);
+
   const changeMode = async (next: TraeCnMode) => {
     if (!state || next === state.mode) return;
     try {
       const updated = await traeCnApi.setMode(next, activeProviderId);
       setState(updated);
-      setDirty(true);
+      requestSync();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(message);
@@ -155,7 +284,7 @@ export function TraeCnPage() {
     try {
       const updated = await traeCnApi.setMode(mode, providerId);
       setState(updated);
-      setDirty(true);
+      requestSync();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(message);
@@ -166,9 +295,9 @@ export function TraeCnPage() {
     setPending(true);
     try {
       await traeCnApi.saveProvider(provider);
-      setDirty(true);
-      await refresh();
+      await refresh(true);
       toast.success(t("traeCn.toast.saved", { defaultValue: "供应商已保存" }));
+      requestSync();
     } finally {
       setPending(false);
     }
@@ -201,54 +330,13 @@ export function TraeCnPage() {
     try {
       await traeCnApi.deleteProvider(deleting.id);
       setDeleting(null);
-      await refresh();
+      await refresh(true);
+      requestSync();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(message);
     } finally {
       setPending(false);
-    }
-  };
-
-  const handleApply = async () => {
-    setApplying(true);
-    setLastReport(null);
-    try {
-      const report = await traeCnApi.apply(
-        mode,
-        mode === "direct" ? null : activeProviderId,
-      );
-      const parts = [
-        t("traeCn.report.added", {
-          defaultValue: "新增 {{count}}",
-          count: report.added,
-        }),
-        t("traeCn.report.updated", {
-          defaultValue: "更新 {{count}}",
-          count: report.updated,
-        }),
-        t("traeCn.report.deleted", {
-          defaultValue: "删除 {{count}}",
-          count: report.deleted,
-        }),
-        t("traeCn.report.unchanged", {
-          defaultValue: "未变 {{count}}",
-          count: report.unchanged,
-        }),
-      ].join(" · ");
-      if (report.warnings.length > 0) {
-        setLastReport(`${parts}\n${report.warnings.join("\n")}`);
-      } else {
-        setLastReport(parts);
-      }
-      setDirty(false);
-      toast.success(t("traeCn.toast.applied", { defaultValue: "已写入 Trae" }));
-      await refresh();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(message);
-    } finally {
-      setApplying(false);
     }
   };
 
@@ -262,6 +350,8 @@ export function TraeCnPage() {
           count: removed,
         }),
       );
+      setNeedsSync(false);
+      setSyncError(null);
       await refresh();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -295,19 +385,21 @@ export function TraeCnPage() {
               <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
               {t("common.refresh", { defaultValue: "刷新" })}
             </Button>
-            <Button
-              variant="neutral"
-              size="regular"
-              disabled={applying || providers.length === 0}
-              onClick={() => void handleApply()}
-            >
-              {applying ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4" />
-              )}
-              {t("traeCn.apply", { defaultValue: "应用到 Trae" })}
-            </Button>
+            {needsSync && signedIn && (
+              <Button
+                variant="neutral"
+                size="regular"
+                disabled={syncing}
+                onClick={() => void runApply(false)}
+              >
+                {syncing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                {t("traeCn.sync.resync", { defaultValue: "重新同步" })}
+              </Button>
+            )}
             <Button
               variant="solid"
               size="regular"
@@ -393,12 +485,29 @@ export function TraeCnPage() {
             </div>
           )}
 
-          {dirty && (
+          {needsSync && (
             <div className="rounded-lg border border-warning/40 bg-warning/5 px-4 py-2.5 text-caption text-fg-2">
-              {t("traeCn.dirtyHint", {
-                defaultValue:
-                  "配置有改动，点右上角「应用到 Trae」后才会在 Trae 里生效。",
-              })}
+              <div className="flex items-center gap-2 font-medium text-warning">
+                {syncing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                )}
+                {syncing
+                  ? t("traeCn.sync.syncing", {
+                      defaultValue: "正在同步到 Trae…",
+                    })
+                  : !signedIn
+                    ? t("traeCn.sync.awaitLogin", {
+                        defaultValue: "配置已保存，等 Trae 登录后自动同步。",
+                      })
+                    : t("traeCn.sync.failed", {
+                        defaultValue: "同步到 Trae 失败，可点右上角「重新同步」。",
+                      })}
+              </div>
+              {!syncing && syncError && (
+                <p className="mt-1 break-words text-fg-3">{syncError}</p>
+              )}
             </div>
           )}
 
@@ -624,7 +733,7 @@ export function TraeCnPage() {
         title={t("traeCn.deleteTitle", { defaultValue: "删除供应商" })}
         message={t("traeCn.deleteMessage", {
           defaultValue:
-            "删除「{{name}}」？已写入 Trae 的模型需要重新应用才会清理。",
+            "删除「{{name}}」？它写进 Trae 的模型会一并清理。",
           name: deleting?.name ?? "",
         })}
         confirmText={t("common.delete", { defaultValue: "删除" })}

@@ -519,7 +519,7 @@ export function TraeCnProviderForm({
               </div>
               <p className="text-xs leading-relaxed text-fg-2">
                 {t("traeCn.form.modelListHint", {
-                  defaultValue: "改完记得点「套用到 Trae」才会写进 Trae。",
+                  defaultValue: "保存后会自动同步到 Trae，失败时页面上会出现「重新同步」。",
                 })}
               </p>
             </div>
