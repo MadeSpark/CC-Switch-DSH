@@ -192,7 +192,13 @@ export function EditProviderDialog({
       // OpenCode uses additive mode, while Pi's shared models.json is owned by
       // the catalog coordinator. Neither has a per-provider generic live
       // snapshot that may replace the DB aggregate in this form.
-      if (appId === "opencode" || appId === "pi" || appId === "mcode") {
+      // Trae CN 同理：它的配置不在本机文件里，没有可读的 live 快照。
+      if (
+        appId === "opencode" ||
+        appId === "pi" ||
+        appId === "mcode" ||
+        appId === "trae-cn"
+      ) {
         if (!cancelled) {
           setLiveSettings(null);
           setHasLoadedLive(true);

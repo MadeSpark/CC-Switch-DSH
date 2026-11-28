@@ -16,16 +16,19 @@ import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
+import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { MODE_TONE, ModeTabs } from "@/components/providers/mode/ModeTabs";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import type { Provider } from "@/types";
 import {
   traeCnApi,
   type TraeCnMode,
   type TraeCnState,
+  type TraeModelConfig,
   type TraeProvider,
 } from "@/lib/api/traeCn";
-import { TraeCnProviderPanel } from "./TraeCnProviderPanel";
 
 function formatTime(value?: number | null): string | null {
   if (!value) return null;
@@ -36,6 +39,62 @@ function formatTime(value?: number | null): string | null {
   }
 }
 
+/** Trae 供应商 ID 由名称生成：编辑沿用原 ID，新建按名字转 slug。 */
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** `EditProviderDialog` 需要通用 `Provider` 形状，这里把 Trae 的字段装进 settingsConfig。 */
+function toProvider(provider: TraeProvider): Provider {
+  return {
+    id: provider.id,
+    name: provider.name,
+    notes: provider.notes || undefined,
+    websiteUrl: provider.websiteUrl || undefined,
+    icon: provider.icon || undefined,
+    iconColor: provider.iconColor || undefined,
+    settingsConfig: {
+      baseUrl: provider.baseUrl,
+      apiKey: provider.apiKey,
+      models: provider.models,
+      defaultModel: provider.defaultModel,
+      endpointCandidates: provider.endpointCandidates,
+    },
+  };
+}
+
+interface TraeConfigPayload {
+  baseUrl?: string;
+  apiKey?: string;
+  models?: TraeModelConfig[];
+  defaultModel?: string;
+  endpointCandidates?: string[];
+}
+
+/** 表单提交回来的值 → Trae 供应商记录。 */
+function fromFormValues(
+  values: Omit<Provider, "id">,
+  id: string,
+): TraeProvider {
+  const config = (values.settingsConfig ?? {}) as TraeConfigPayload;
+  return {
+    id,
+    name: values.name.trim(),
+    notes: values.notes?.trim() ?? "",
+    websiteUrl: values.websiteUrl?.trim() ?? "",
+    icon: values.icon?.trim() ?? "",
+    iconColor: values.iconColor?.trim() ?? "",
+    baseUrl: config.baseUrl?.trim() ?? "",
+    apiKey: config.apiKey?.trim() ?? "",
+    defaultModel: config.defaultModel ?? "",
+    endpointCandidates: config.endpointCandidates ?? [],
+    models: config.models ?? [],
+  };
+}
+
 export function TraeCnPage() {
   const { t } = useTranslation();
   const [state, setState] = useState<TraeCnState | null>(null);
@@ -43,7 +102,7 @@ export function TraeCnPage() {
   const [loading, setLoading] = useState(true);
   const [applying, setApplying] = useState(false);
   const [pending, setPending] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [editing, setEditing] = useState<TraeProvider | null>(null);
   const [deleting, setDeleting] = useState<TraeProvider | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -103,21 +162,37 @@ export function TraeCnPage() {
     }
   };
 
-  const handleSave = async (provider: TraeProvider) => {
+  const saveProvider = async (provider: TraeProvider) => {
     setPending(true);
     try {
       await traeCnApi.saveProvider(provider);
       setDirty(true);
-      setPanelOpen(false);
-      setEditing(null);
       await refresh();
       toast.success(t("traeCn.toast.saved", { defaultValue: "供应商已保存" }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast.error(message);
     } finally {
       setPending(false);
     }
+  };
+
+  /** 新增时按名称生成 ID，撞了就加序号（编辑沿用原 ID）。 */
+  const uniqueProviderId = (name: string) => {
+    const base = slugify(name) || `provider-${Date.now().toString(36)}`;
+    if (!providers.some((provider) => provider.id === base)) return base;
+    let index = 2;
+    while (providers.some((provider) => provider.id === `${base}-${index}`)) {
+      index += 1;
+    }
+    return `${base}-${index}`;
+  };
+
+  const handleAdd = async (values: Omit<Provider, "id">) => {
+    await saveProvider(fromFormValues(values, uniqueProviderId(values.name)));
+    setAddOpen(false);
+  };
+
+  const handleUpdate = async ({ provider }: { provider: Provider }) => {
+    await saveProvider(fromFormValues(provider, provider.id));
+    setEditing(null);
   };
 
   const handleDelete = async () => {
@@ -221,7 +296,7 @@ export function TraeCnPage() {
               {t("common.refresh", { defaultValue: "刷新" })}
             </Button>
             <Button
-              variant="solid"
+              variant="neutral"
               size="regular"
               disabled={applying || providers.length === 0}
               onClick={() => void handleApply()}
@@ -232,6 +307,14 @@ export function TraeCnPage() {
                 <Upload className="h-4 w-4" />
               )}
               {t("traeCn.apply", { defaultValue: "应用到 Trae" })}
+            </Button>
+            <Button
+              variant="solid"
+              size="regular"
+              onClick={() => setAddOpen(true)}
+            >
+              <Plus className="h-4 w-4" />
+              {t("traeCn.addProvider", { defaultValue: "添加供应商" })}
             </Button>
           </>
         }
@@ -367,21 +450,8 @@ export function TraeCnPage() {
           )}
 
           <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-medium text-fg-1">
-                {t("traeCn.providers", { defaultValue: "供应商" })}
-              </div>
-              <Button
-                variant="neutral"
-                size="compact"
-                onClick={() => {
-                  setEditing(null);
-                  setPanelOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("traeCn.addProvider", { defaultValue: "添加供应商" })}
-              </Button>
+            <div className="text-sm font-medium text-fg-1">
+              {t("traeCn.providers", { defaultValue: "供应商" })}
             </div>
 
             {loading && providers.length === 0 ? (
@@ -406,16 +476,14 @@ export function TraeCnPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <ProviderIcon
-                            icon="bytedance"
+                            icon={provider.icon || "bytedance"}
                             name={provider.name}
+                            color={provider.iconColor || undefined}
                             size={16}
                             showFallback
                           />
                           <span className="truncate text-sm font-medium text-fg-1">
                             {provider.name}
-                          </span>
-                          <span className="rounded bg-subtle px-1.5 py-0.5 font-mono text-caption text-fg-3">
-                            {provider.id}
                           </span>
                         </div>
                         <div className="mt-1 truncate font-mono text-caption text-fg-3">
@@ -434,10 +502,7 @@ export function TraeCnPage() {
                           aria-label={t("common.edit", {
                             defaultValue: "编辑",
                           })}
-                          onClick={() => {
-                            setEditing(provider);
-                            setPanelOpen(true);
-                          }}
+                          onClick={() => setEditing(provider)}
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>
@@ -537,15 +602,21 @@ export function TraeCnPage() {
         </div>
       </div>
 
-      <TraeCnProviderPanel
-        isOpen={panelOpen}
-        provider={editing}
-        pending={pending}
-        onClose={() => {
-          setPanelOpen(false);
-          setEditing(null);
+      <AddProviderDialog
+        open={addOpen}
+        onOpenChange={setAddOpen}
+        appId="trae-cn"
+        onSubmit={handleAdd}
+      />
+
+      <EditProviderDialog
+        open={Boolean(editing)}
+        provider={editing ? toProvider(editing) : null}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null);
         }}
-        onSave={handleSave}
+        onSubmit={handleUpdate}
+        appId="trae-cn"
       />
 
       <ConfirmDialog

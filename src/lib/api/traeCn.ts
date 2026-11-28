@@ -21,6 +21,10 @@ export interface TraeProvider {
   websiteUrl?: string;
   /** 备注。 */
   notes?: string;
+  /** 图标名称（如 "openai"）。 */
+  icon?: string;
+  /** 图标颜色（Hex）。 */
+  iconColor?: string;
   baseUrl: string;
   apiKey: string;
   /** 默认模型：写入 Trae 时排在最前。 */

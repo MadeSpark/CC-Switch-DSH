@@ -1324,7 +1324,7 @@
     "subtitle": "自定义 API 模型：直连 / 路由 / 聚合",
     "apply": "应用到 Trae",
     "providers": "供应商",
-    "addProvider": "添加供应商",
+    "addProvider": "新增供应商",
     "empty": "还没有供应商，先添加一个。",
     "appliedTitle": "CC Switch 写进 Trae 的模型",
     "appliedCount": "已写入 {{count}} 个模型",

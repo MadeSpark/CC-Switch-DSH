@@ -95,6 +95,12 @@ pub struct TraeProvider {
     pub website_url: String,
     #[serde(default)]
     pub notes: String,
+    /// 图标名称（如 "openai"）；与通用供应商的 icon 列同义。
+    #[serde(default)]
+    pub icon: String,
+    /// 图标颜色（Hex）；与通用供应商的 iconColor 列同义。
+    #[serde(default)]
+    pub icon_color: String,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -483,8 +489,7 @@ fn normalize_provider(provider: &TraeProvider) -> Result<TraeProvider, AppError>
     let mut endpoint_candidates: Vec<String> = Vec::new();
     for url in &provider.endpoint_candidates {
         let url = url.trim();
-        if url.starts_with("http") && !endpoint_candidates.iter().any(|existing| existing == url)
-        {
+        if url.starts_with("http") && !endpoint_candidates.iter().any(|existing| existing == url) {
             endpoint_candidates.push(url.to_string());
         }
     }
@@ -493,6 +498,8 @@ fn normalize_provider(provider: &TraeProvider) -> Result<TraeProvider, AppError>
         name: name.to_string(),
         website_url: provider.website_url.trim().to_string(),
         notes: provider.notes.trim().to_string(),
+        icon: provider.icon.trim().to_string(),
+        icon_color: provider.icon_color.trim().to_string(),
         base_url: normalize_base_url(&provider.base_url)?,
         api_key: api_key.to_string(),
         default_model: provider.default_model.trim().to_string(),
@@ -505,6 +512,8 @@ fn provider_to_settings(provider: &TraeProvider) -> Value {
     json!({
         "websiteUrl": provider.website_url,
         "notes": provider.notes,
+        "icon": provider.icon,
+        "iconColor": provider.icon_color,
         "baseURL": provider.base_url,
         "apiKey": provider.api_key,
         "defaultModel": provider.default_model,
@@ -530,6 +539,16 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let icon = settings
+        .get("icon")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let icon_color = settings
+        .get("iconColor")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let default_model = settings
         .get("defaultModel")
         .and_then(Value::as_str)
@@ -548,6 +567,8 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
         name: name.to_string(),
         website_url,
         notes,
+        icon,
+        icon_color,
         base_url,
         api_key,
         default_model,
@@ -570,6 +591,12 @@ pub fn list_providers(db: &Database) -> Result<Vec<TraeProvider>, AppError> {
             if parsed.notes.is_empty() {
                 parsed.notes = provider.notes.unwrap_or_default();
             }
+            if parsed.icon.is_empty() {
+                parsed.icon = provider.icon.unwrap_or_default();
+            }
+            if parsed.icon_color.is_empty() {
+                parsed.icon_color = provider.icon_color.unwrap_or_default();
+            }
             Some(parsed)
         })
         .collect())
@@ -591,6 +618,16 @@ pub fn save_provider(db: &Database, provider: &TraeProvider) -> Result<TraeProvi
         None
     } else {
         Some(provider.notes.clone())
+    };
+    record.icon = if provider.icon.is_empty() {
+        None
+    } else {
+        Some(provider.icon.clone())
+    };
+    record.icon_color = if provider.icon_color.is_empty() {
+        None
+    } else {
+        Some(provider.icon_color.clone())
     };
     db.save_provider(APP_TYPE, &record)?;
     Ok(provider)

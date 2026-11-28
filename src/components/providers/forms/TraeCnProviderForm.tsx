@@ -1,35 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useForm } from "react-hook-form";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
-import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Button } from "@/components/ui/button";
+import { Form } from "@/components/ui/form";
 import { Label } from "@/components/ui/label";
 import { fieldClass, Input } from "@/components/ui/input";
-import { ImeSafeInput } from "@/components/ui/ime-safe-input";
 import { HelpTip } from "@/components/ui/help-tip";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { PresetStepContext } from "@/components/providers/forms/presetStep";
-import type { PresetStepState } from "@/components/providers/forms/presetStep";
-import { ProviderPresetSelector } from "@/components/providers/forms/ProviderPresetSelector";
+import type { ProviderFormData } from "@/lib/schemas/provider";
+import { BasicFormFields } from "./BasicFormFields";
+import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import {
   formatReasoningLevelRangeLabel,
   ReasoningLevelsPanel,
-} from "@/components/providers/forms/ReasoningLevelsPanel";
-import { REQUIRED_LABEL } from "@/components/providers/forms/BasicFormFields";
-import EndpointSpeedTest from "@/components/providers/forms/EndpointSpeedTest";
+} from "./ReasoningLevelsPanel";
+import EndpointSpeedTest from "./EndpointSpeedTest";
 import {
   FetchedModelPicker,
   type FetchedModelSelection,
-} from "@/components/providers/forms/FetchedModelPicker";
-import {
-  ApiKeySection,
-  EndpointField,
-  ModelDropdown,
-} from "@/components/providers/forms/shared";
+} from "./FetchedModelPicker";
+import { ApiKeySection, EndpointField, ModelDropdown } from "./shared";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -43,14 +38,15 @@ import {
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { EndpointCandidate } from "@/types";
-import type { TraeModelConfig, TraeProvider } from "@/lib/api/traeCn";
+import type { TraeModelConfig } from "@/lib/api/traeCn";
+import type { ProviderFormProps } from "./ProviderForm";
 
-interface TraeCnProviderPanelProps {
-  isOpen: boolean;
-  provider: TraeProvider | null;
-  pending?: boolean;
-  onClose: () => void;
-  onSave: (provider: TraeProvider) => Promise<void>;
+interface TraeConfig {
+  baseUrl?: string;
+  apiKey?: string;
+  models?: TraeModelConfig[];
+  defaultModel?: string;
+  endpointCandidates?: string[];
 }
 
 interface ModelRow extends TraeModelConfig {
@@ -106,19 +102,17 @@ function toRows(models: TraeModelConfig[]): ModelRow[] {
   }));
 }
 
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
 function parseOptionalNumber(value: string): number | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
   return Math.floor(parsed);
+}
+
+function readConfig(value: unknown): TraeConfig {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as TraeConfig;
 }
 
 /** 一个模型的「思考等级」窗口：参数名 + 可搜索的档位多选 + 自定义档位。 */
@@ -229,75 +223,68 @@ function TraeReasoningEditor({
   );
 }
 
-export function TraeCnProviderPanel({
-  isOpen,
-  provider,
-  pending = false,
-  onClose,
-  onSave,
-}: TraeCnProviderPanelProps) {
+/**
+ * Trae CN 的供应商表单：走和 DSH 完全一样的添加 / 编辑代码路径
+ * （`AddProviderDialog` / `EditProviderDialog` → `ProviderForm`），
+ * 这里只提供 Trae 自己的字段。
+ *
+ * 表单值里的 `settingsConfig` 和 `services::trae_cn` 存进 `providers.settings_config`
+ * 的 JSON 是同一份形状：baseUrl / apiKey / models / defaultModel / endpointCandidates。
+ */
+export function TraeCnProviderForm({
+  initialData,
+  onSubmit,
+  onCancel,
+  submitLabel,
+  showButtons = true,
+  onSubmittingChange,
+  onSubmitReadyChange,
+}: ProviderFormProps) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<"pick" | "form">("pick");
-  const [pickerHost, setPickerHost] = useState<HTMLDivElement | null>(null);
-  const selectorCount = useRef(0);
-  const registerSelector = useCallback(() => {
-    selectorCount.current += 1;
-    return () => {
-      selectorCount.current -= 1;
-    };
-  }, []);
-  const stepState = useMemo<PresetStepState>(
-    () => ({
-      appId: "trae-cn",
-      step,
-      setStep,
-      host: pickerHost,
-      registerSelector,
-    }),
-    [step, pickerHost, registerSelector],
+  const isEdit = Boolean(initialData);
+  const initial = useMemo(
+    () => readConfig(initialData?.settingsConfig),
+    [initialData?.settingsConfig],
   );
 
   const [presetId, setPresetId] = useState("custom");
-  const [name, setName] = useState("");
-  const [notes, setNotes] = useState("");
-  const [websiteUrl, setWebsiteUrl] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [defaultModel, setDefaultModel] = useState("");
-  const [endpointCandidates, setEndpointCandidates] = useState<string[]>([]);
-  const [rows, setRows] = useState<ModelRow[]>([emptyModel()]);
+  const [baseUrl, setBaseUrl] = useState(initial.baseUrl ?? "");
+  const [apiKey, setApiKey] = useState(initial.apiKey ?? "");
+  const [defaultModel, setDefaultModel] = useState(initial.defaultModel ?? "");
+  const [endpointCandidates, setEndpointCandidates] = useState<string[]>(
+    initial.endpointCandidates ?? [],
+  );
+  const [rows, setRows] = useState<ModelRow[]>(() =>
+    toRows(initial.models ?? []),
+  );
   const [error, setError] = useState<string | null>(null);
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [speedTestOpen, setSpeedTestOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    setPresetId("custom");
-    setName(provider?.name ?? "");
-    setNotes(provider?.notes ?? "");
-    setWebsiteUrl(provider?.websiteUrl ?? "");
-    setBaseUrl(provider?.baseUrl ?? "");
-    setApiKey(provider?.apiKey ?? "");
-    setDefaultModel(provider?.defaultModel ?? "");
-    setEndpointCandidates(provider?.endpointCandidates ?? []);
-    setRows(toRows(provider?.models ?? []));
-    setFetchedModels([]);
-    setSpeedTestOpen(false);
-    setError(null);
-    // 新建照 Codex 那样先选预设；编辑直接进表单。
-    setStep(provider ? "form" : "pick");
-  }, [isOpen, provider]);
+  const form = useForm<ProviderFormData>({
+    defaultValues: {
+      name: initialData?.name ?? "",
+      notes: initialData?.notes ?? "",
+      websiteUrl: initialData?.websiteUrl ?? "",
+      icon: initialData?.icon ?? "",
+      iconColor: initialData?.iconColor ?? "",
+      settingsConfig: JSON.stringify(initial),
+    },
+  });
+  const name = form.watch("name");
 
-  // 表单里没有预设选择器时（理论上不会发生）直接进第 2 步，否则会停在空白页。
+  const configuredIds = rows.map((row) => row.id.trim()).filter(Boolean);
+  const ready = Boolean(
+    name.trim() &&
+      baseUrl.trim() &&
+      apiKey.trim() &&
+      configuredIds.length > 0,
+  );
   useEffect(() => {
-    if (isOpen && selectorCount.current === 0) {
-      const timer = window.setTimeout(() => {
-        if (selectorCount.current === 0) setStep("form");
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-  }, [isOpen]);
+    onSubmitReadyChange?.(ready);
+  }, [ready, onSubmitReadyChange]);
 
   const updateRow = (rowKey: string, patch: Partial<ModelRow>) => {
     setRows((list) =>
@@ -321,8 +308,11 @@ export function TraeCnProviderPanel({
     const preset = findTraeCnPreset(nextPresetId);
     if (!preset) return;
     const draft = traeCnPresetDraft(preset);
-    setName(draft.name);
-    setWebsiteUrl(draft.websiteUrl);
+    form.reset({
+      ...form.getValues(),
+      name: draft.name,
+      websiteUrl: draft.websiteUrl,
+    });
     setBaseUrl(draft.baseUrl);
     setDefaultModel(draft.defaultModel);
     setRows(toRows(draft.models));
@@ -370,65 +360,6 @@ export function TraeCnProviderPanel({
     [],
   );
 
-  const handleSubmit = async () => {
-    setError(null);
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError(t("traeCn.form.nameRequired", { defaultValue: "请填写名称" }));
-      return;
-    }
-    // 供应商 ID 不显示、由名称生成：编辑沿用原 ID，新建按名字转 slug，
-    // 中文名转不出来时退到时间戳，避免覆盖别人的记录。
-    const finalId = provider?.id ?? (slugify(trimmedName) || `provider-${Date.now().toString(36)}`);
-    const models: TraeModelConfig[] = rows
-      .map((row) => ({
-        id: row.id.trim(),
-        name: row.name.trim(),
-        contextWindow: row.contextWindow ?? null,
-        maxOutputTokens: row.maxOutputTokens ?? null,
-        reasoningParameter:
-          row.reasoningEfforts.length > 0
-            ? (row.reasoningParameter ?? "reasoning_effort")
-            : null,
-        reasoningEfforts: row.reasoningEfforts,
-      }))
-      .filter((model) => model.id.length > 0);
-    if (models.length === 0) {
-      setError(
-        t("traeCn.form.modelsRequired", { defaultValue: "至少填一个模型 ID" }),
-      );
-      return;
-    }
-    try {
-      await onSave({
-        id: finalId,
-        name: trimmedName,
-        notes: notes.trim(),
-        websiteUrl: websiteUrl.trim(),
-        baseUrl: baseUrl.trim(),
-        apiKey: apiKey.trim(),
-        defaultModel: models.some((model) => model.id === defaultModel)
-          ? defaultModel
-          : "",
-        endpointCandidates,
-        models,
-      });
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      setError(message);
-      toast.error(message);
-    }
-  };
-
-  const handlePanelClose = () => {
-    if (step === "form" && !provider) {
-      setStep("pick");
-      return;
-    }
-    onClose();
-  };
-
-  const configuredIds = rows.map((row) => row.id.trim()).filter(Boolean);
   const defaultModelOptions: FetchedModel[] = configuredIds.map((modelId) => ({
     id: modelId,
     ownedBy: null,
@@ -436,115 +367,93 @@ export function TraeCnProviderPanel({
   const speedTestEndpoints: EndpointCandidate[] = endpointCandidates.map(
     (url) => ({ url, isCustom: true }),
   );
-  const initial = name.trim().slice(0, 1).toUpperCase();
 
   return (
-    <FullScreenPanel
-      isOpen={isOpen}
-      title={
-        provider
-          ? t("traeCn.form.editTitle", { defaultValue: "编辑供应商" })
-          : t("traeCn.form.createTitle", { defaultValue: "添加供应商" })
-      }
-      subtitle="Trae CN"
-      onClose={handlePanelClose}
-      backLabel={
-        step === "form" && !provider
-          ? t("providerPreset.backToPick", { defaultValue: "返回选择预设" })
-          : t("provider.backToList", { defaultValue: "返回列表" })
-      }
-      trackUnsavedChanges={step === "form"}
-      contentClassName={
-        step === "pick" ? "flex h-full flex-col space-y-0 p-0" : "pt-4"
-      }
-      footer={
-        step === "form" ? (
-          <div className="flex items-center justify-end gap-2">
-            <Button variant="neutral" size="regular" onClick={onClose}>
-              {t("common.cancel", { defaultValue: "取消" })}
-            </Button>
-            <Button
-              variant="solid"
-              size="regular"
-              disabled={pending}
-              onClick={() => void handleSubmit()}
-            >
-              {t("common.save", { defaultValue: "保存" })}
-            </Button>
-          </div>
-        ) : null
-      }
-    >
-      <PresetStepContext.Provider value={stepState}>
-        {step === "pick" && (
-          <div ref={setPickerHost} className="min-h-0 flex-1" />
-        )}
-        <div
-          className={cn(
-            "space-y-5",
-            step === "pick" && "hidden",
-          )}
-        >
+    <Form {...form}>
+      <form
+        id="provider-form"
+        className="space-y-6"
+        onSubmit={form.handleSubmit(async (identity) => {
+          if (busy) return;
+          setError(null);
+          const trimmedName = identity.name.trim();
+          if (!trimmedName) {
+            setError(
+              t("traeCn.form.nameRequired", { defaultValue: "请填写名称" }),
+            );
+            return;
+          }
+          const models: TraeModelConfig[] = rows
+            .map((row) => ({
+              id: row.id.trim(),
+              name: row.name.trim(),
+              contextWindow: row.contextWindow ?? null,
+              maxOutputTokens: row.maxOutputTokens ?? null,
+              reasoningParameter:
+                row.reasoningEfforts.length > 0
+                  ? (row.reasoningParameter ?? "reasoning_effort")
+                  : null,
+              reasoningEfforts: row.reasoningEfforts,
+            }))
+            .filter((model) => model.id.length > 0);
+          if (models.length === 0) {
+            setError(
+              t("traeCn.form.modelsRequired", {
+                defaultValue: "至少填一个模型 ID",
+              }),
+            );
+            return;
+          }
+          setBusy(true);
+          onSubmittingChange?.(true);
+          const config: TraeConfig = {
+            baseUrl: baseUrl.trim(),
+            apiKey: apiKey.trim(),
+            models,
+            defaultModel: models.some((model) => model.id === defaultModel)
+              ? defaultModel
+              : "",
+            endpointCandidates,
+          };
+          try {
+            await onSubmit({
+              ...identity,
+              name: trimmedName,
+              notes: identity.notes?.trim() ?? "",
+              websiteUrl: identity.websiteUrl?.trim() ?? "",
+              presetCategory: undefined,
+              settingsConfig: JSON.stringify(config),
+            });
+          } catch (cause) {
+            const message =
+              cause instanceof Error ? cause.message : String(cause);
+            setError(message);
+            toast.error(message);
+          } finally {
+            setBusy(false);
+            onSubmittingChange?.(false);
+          }
+        })}
+      >
+        {!isEdit && (
           <ProviderPresetSelector
             selectedPresetId={presetId}
             presetEntries={traeCnPresetEntries}
             onPresetChange={handlePresetChange}
           />
+        )}
 
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label className={REQUIRED_LABEL} htmlFor="trae-cn-name">
-                {t("provider.name", { defaultValue: "名称" })}
-              </Label>
-              <div className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-border bg-surface text-caption font-semibold text-fg-2"
-                >
-                  {initial || <Plus className="h-4 w-4" />}
-                </span>
-                <ImeSafeInput
-                  id="trae-cn-name"
-                  name="trae-cn-name"
-                  value={name}
-                  onValueChange={setName}
-                  placeholder={t("provider.namePlaceholder", {
-                    defaultValue: "例如：DeepSeek",
-                  })}
-                  aria-required="true"
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="trae-cn-notes">
-                {t("provider.notes", { defaultValue: "备注" })}
-              </Label>
-              <ImeSafeInput
-                id="trae-cn-notes"
-                name="trae-cn-notes"
-                value={notes}
-                onValueChange={setNotes}
-                placeholder={t("provider.notesPlaceholder", {
-                  defaultValue: "例如：公司专用账号",
-                })}
-              />
-            </div>
-          </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
 
-          <div className="space-y-2">
-            <Label htmlFor="trae-cn-website">
-              {t("provider.websiteUrl", { defaultValue: "官网链接" })}
-            </Label>
-            <ImeSafeInput
-              id="trae-cn-website"
-              name="trae-cn-website"
-              value={websiteUrl}
-              onValueChange={setWebsiteUrl}
-              placeholder={t("providerForm.websiteUrlPlaceholder", {
-                defaultValue: "https://example.com（选填）",
-              })}
-            />
-          </div>
+        <fieldset
+          disabled={busy}
+          className="min-w-0 space-y-6 border-0 p-0 disabled:opacity-50"
+        >
+          <BasicFormFields form={form} />
 
           <ApiKeySection
             id="trae-cn-api-key"
@@ -552,8 +461,8 @@ export function TraeCnProviderPanel({
             value={apiKey}
             onChange={setApiKey}
             required
-            shouldShowLink={Boolean(websiteUrl)}
-            websiteUrl={websiteUrl}
+            shouldShowLink={Boolean(form.watch("websiteUrl"))}
+            websiteUrl={form.watch("websiteUrl") ?? ""}
           />
 
           <EndpointField
@@ -632,7 +541,7 @@ export function TraeCnProviderPanel({
                 </span>
                 <span>
                   {t("traeCn.form.columnContext", {
-                    defaultValue: "上下文窗口",
+                    defaultValue: "最大上下文",
                   })}
                 </span>
                 <span>
@@ -696,7 +605,7 @@ export function TraeCnProviderPanel({
                     value={row.contextWindow ?? ""}
                     placeholder="131072"
                     aria-label={t("traeCn.form.columnContext", {
-                      defaultValue: "上下文窗口",
+                      defaultValue: "最大上下文",
                     })}
                     onChange={(event) =>
                       updateRow(row.rowKey, {
@@ -780,10 +689,28 @@ export function TraeCnProviderPanel({
               )}
             </div>
           </div>
+        </fieldset>
 
-          {error && <p className="text-caption text-danger">{error}</p>}
-        </div>
-      </PresetStepContext.Provider>
+        {showButtons && (
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="neutral"
+              onClick={onCancel}
+              disabled={busy}
+            >
+              {t("common.cancel", { defaultValue: "取消" })}
+            </Button>
+            <Button
+              type="submit"
+              variant="solid"
+              disabled={busy || !ready}
+            >
+              {submitLabel}
+            </Button>
+          </div>
+        )}
+      </form>
 
       {speedTestOpen && (
         <EndpointSpeedTest
@@ -798,6 +725,6 @@ export function TraeCnProviderPanel({
           onCustomEndpointsChange={(urls) => setEndpointCandidates(urls)}
         />
       )}
-    </FullScreenPanel>
+    </Form>
   );
 }
