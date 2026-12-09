@@ -161,6 +161,8 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
         hermes: false,
         mcode: false,
         pi: false,
+        deepseek_harness: false,
+        trae_cn: false,
     };
 
     for app in apps_str.split(',') {

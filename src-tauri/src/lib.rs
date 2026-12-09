@@ -27,6 +27,7 @@ mod linux_fix;
 pub mod live;
 mod mcode_config;
 mod mcp;
+pub mod mcp_control;
 pub mod mode;
 mod model_capabilities;
 mod openclaw_config;
@@ -40,6 +41,7 @@ mod proxy;
 mod services;
 mod session_manager;
 mod settings;
+pub mod skill_control;
 mod store;
 
 mod tray;
@@ -1036,6 +1038,14 @@ pub fn run() {
                 }
             }
 
+            // 3.1. 补齐内置「预设 MCP」：agent 通过它管理 CC Switch 里的其它 MCP。
+            // 必须放在上面的导入之后，否则表空导入时预设会被当成普通服务器再卷进来。
+            match crate::services::mcp::McpService::ensure_builtin_server(&app_state) {
+                Ok(true) => log::info!("✓ 已补齐内置预设 MCP（ccs-mcp-manager）"),
+                Ok(false) => {}
+                Err(e) => log::warn!("✗ 补齐内置预设 MCP 失败: {e}"),
+            }
+
             // 4. 导入提示词文件（表空时触发）
             if app_state.db.is_prompts_table_empty().unwrap_or(false) {
                 log::info!("Prompts table empty, importing from live configurations...");
@@ -1463,6 +1473,10 @@ pub fn run() {
             commands::switch_provider,
             commands::import_default_config,
             commands::get_claude_desktop_status,
+            commands::get_trae_cn_desktop_status,
+            commands::get_dsh_desktop_status,
+            commands::install_dsh_desktop,
+            commands::uninstall_dsh_desktop,
             commands::get_claude_desktop_default_routes,
             commands::import_claude_desktop_providers_from_claude,
             commands::ensure_claude_desktop_official_provider,
@@ -1543,6 +1557,11 @@ pub fn run() {
             commands::toggle_mcp_app,
             commands::import_mcp_from_apps,
             commands::resync_mcp_to_apps,
+            // Asset presets (MCP / Skill 组合预设)
+            commands::get_asset_presets,
+            commands::save_asset_preset,
+            commands::delete_asset_preset,
+            commands::apply_asset_preset,
             // Prompt management
             commands::get_prompts,
             commands::upsert_prompt,

@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use crate::app_config::{AppType, InstalledSkill, SkillApps, UnmanagedSkill};
 use crate::config::get_app_config_dir;
 use crate::database::Database;
-use crate::error::format_skill_error;
+use crate::error::{format_skill_error, AppError};
 
 // ========== Skills state coordination ==========
 
@@ -70,6 +70,9 @@ pub enum SkillStorageLocation {
     CcSwitch,
     /// Agent Skills 统一标准目录 (~/.agents/skills/)
     Unified,
+    /// Skills Manager 中央库 (~/.skills-manager/skills/)：技能内容由 Skills Manager
+    /// 维护，CC Switch 只往各应用目录创建软链接（Windows 用 junction），绝不复制副本
+    SkillsManager,
 }
 
 /// 可发现的技能（来自仓库）
@@ -628,15 +631,45 @@ impl SkillService {
 
     // ========== 路径管理 ==========
 
-    /// 获取 SSOT 目录（根据设置返回 ~/.cc-switch/skills/ 或 ~/.agents/skills/）
-    pub fn get_ssot_dir() -> Result<PathBuf> {
-        let location = crate::settings::get_skill_storage_location();
-        let dir = match location {
+    /// 存储位置对应的目录（只解析路径，不创建）。
+    ///
+    /// Skills Manager 中央库的读取路径必须走
+    /// [`Self::ensure_skills_manager_library_dir`]：目录不存在时自动创建，
+    /// 缺失语义是空仓库而不是错误。
+    pub fn storage_dir_for(location: SkillStorageLocation) -> PathBuf {
+        match location {
             SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
             SkillStorageLocation::Unified => {
                 crate::config::get_home_dir().join(".agents").join("skills")
             }
-        };
+            // Skills Manager 的中央库：单一事实源，CC Switch 只读内容、只建链接
+            SkillStorageLocation::SkillsManager => crate::config::get_home_dir()
+                .join(".skills-manager")
+                .join("skills"),
+        }
+    }
+
+    /// 确保 Skills Manager 中央库目录存在并返回该路径。
+    ///
+    /// `%USERPROFILE%\.skills-manager\skills`（或父目录）不存在时自动创建；
+    /// 创建失败返回带目标路径的可读 IO 错误。读取中央库的调用方必须先走这里，
+    /// 让“目录不存在”表现为空仓库，而不是让整个 Skills 列表加载失败。
+    pub(crate) fn ensure_skills_manager_library_dir() -> std::result::Result<PathBuf, AppError> {
+        let dir = Self::storage_dir_for(SkillStorageLocation::SkillsManager);
+        fs::create_dir_all(&dir).map_err(|err| AppError::io(&dir, err))?;
+        Ok(dir)
+    }
+
+    /// 获取 SSOT 目录（按设置的存储位置解析并确保存在）。
+    ///
+    /// Skills Manager 目录不存在时自动创建；CcSwitch / Unified 仍沿用原有行为。
+    pub fn get_ssot_dir() -> Result<PathBuf> {
+        let location = crate::settings::get_skill_storage_location();
+        if matches!(location, SkillStorageLocation::SkillsManager) {
+            return Ok(Self::ensure_skills_manager_library_dir()?);
+        }
+
+        let dir = Self::storage_dir_for(location);
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -691,7 +724,7 @@ impl SkillService {
             AppType::Pi => {
                 return Ok(crate::pi_config::get_pi_agent_dir()?.join("skills"));
             }
-            AppType::DeepSeekHarness => {}
+            AppType::DeepSeekHarness | AppType::TraeCn => {}
         }
 
         // 默认路径：回退到用户主目录下的标准位置。
@@ -713,6 +746,7 @@ impl SkillService {
             AppType::DeepSeekHarness => {
                 crate::deepseek_harness_config::get_dsh_home().join("skills")
             }
+            AppType::TraeCn => home.join(".trae-cn").join("skills"),
         })
     }
 
@@ -783,11 +817,151 @@ impl SkillService {
 
     /// 获取所有已安装的 Skills
     pub fn get_all_installed(db: &Arc<Database>) -> Result<Vec<InstalledSkill>> {
+        // Skills Manager 中央库模式：先把库里已有、DB 还没记录的技能补录进来，
+        // 否则面板上只看得到 CC Switch 自己装过的那几个。
+        if let Err(err) = Self::adopt_library_skills(db) {
+            log::warn!("补录 Skills Manager 中央库技能失败: {err:#}");
+        }
         let mut skills = db.get_all_installed_skills()?;
         for skill in skills.values_mut() {
             skill.apps.pi = Self::skill_exists_in_app(&skill.directory, &AppType::Pi);
         }
         Ok(skills.into_values().collect())
+    }
+
+    /// Skills Manager 中央库模式下：把库里的技能目录补录成 DB 记录，
+    /// 并按各应用目录里实际存在的链接刷新启用状态。
+    ///
+    /// 返回新补录的条数。非中央库模式直接返回 0。
+    pub fn adopt_library_skills(db: &Arc<Database>) -> Result<usize> {
+        if !matches!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::SkillsManager
+        ) {
+            return Ok(0);
+        }
+        let ssot_dir = Self::get_ssot_dir()?;
+        let entries = match fs::read_dir(&ssot_dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                log::debug!("读取中央库失败 {}: {err}", ssot_dir.display());
+                return Ok(0);
+            }
+        };
+
+        let mut known: HashMap<String, InstalledSkill> = db
+            .get_all_installed_skills()?
+            .into_values()
+            .map(|skill| (skill.directory.clone(), skill))
+            .collect();
+
+        let mut adopted = 0usize;
+        let mut apps_changed: Vec<(String, SkillApps)> = Vec::new();
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let directory = entry.file_name().to_string_lossy().to_string();
+            if directory.starts_with('.') {
+                continue;
+            }
+            let skill_md = path.join("SKILL.md");
+            if !skill_md.is_file() {
+                continue;
+            }
+            let apps = Self::detect_library_deployments(&directory);
+
+            match known.get_mut(&directory) {
+                Some(existing) => {
+                    if existing.apps != apps {
+                        existing.apps = apps.clone();
+                        apps_changed.push((existing.id.clone(), apps));
+                    }
+                }
+                None => {
+                    let (name, description) = Self::read_skill_name_desc(&skill_md, &directory);
+                    let skill = InstalledSkill {
+                        id: format!("library:{directory}"),
+                        name,
+                        description,
+                        directory: directory.clone(),
+                        repo_owner: None,
+                        repo_name: None,
+                        repo_branch: None,
+                        readme_url: None,
+                        apps,
+                        installed_at: Utc::now().timestamp(),
+                        content_hash: None,
+                        updated_at: 0,
+                        tags: vec![],
+                    };
+                    db.save_skill(&skill)?;
+                    known.insert(directory, skill);
+                    adopted += 1;
+                }
+            }
+        }
+
+        for (id, apps) in apps_changed {
+            db.update_skill_apps(&id, &apps)?;
+        }
+        if adopted > 0 {
+            log::info!("从 Skills Manager 中央库补录了 {adopted} 个 Skills");
+        }
+        Ok(adopted)
+    }
+
+    /// 按应用目录里是否存在该技能，推断中央库技能的部署状态。
+    fn detect_library_deployments(directory: &str) -> SkillApps {
+        let mut apps = SkillApps::default();
+        for app in AppType::all() {
+            if matches!(app, AppType::ClaudeDesktop | AppType::OpenClaw) {
+                continue;
+            }
+            if Self::skill_exists_in_app(directory, &app) {
+                apps.set_enabled_for(&app, true);
+            }
+        }
+        apps
+    }
+
+    /// 中央库模式下的卸载：只解除各应用的部署链接并删掉 DB 记录，
+    /// 中央库里的技能本体保持不动（它的生命周期由 Skills Manager 管理）。
+    fn detach_library_skill(
+        db: &Arc<Database>,
+        skill: &InstalledSkill,
+    ) -> Result<SkillUninstallResult> {
+        let directory = Self::require_valid_directory(&skill.directory)?;
+        let ssot_dir = Self::get_ssot_dir()?;
+
+        for app in AppType::all() {
+            // get_distinct_app_skills_dir 在应用目录==SSOT 时返回 Err，天然保护中央库本体
+            let Ok(app_dir) = Self::get_distinct_app_skills_dir(&ssot_dir, &app) else {
+                continue;
+            };
+            let dest = app_dir.join(&directory);
+            if !(dest.exists() || Self::is_symlink(&dest)) {
+                continue;
+            }
+            if !Self::is_symlink(&dest) {
+                // 真实副本不是本次部署出来的，交给「扫描未管理」流程处理，不擅自删
+                log::debug!("跳过非链接的 Skills 目录 {}", dest.display());
+                continue;
+            }
+            if let Err(err) = Self::remove_path(&dest) {
+                log::warn!("解除 {} 的 Skills 链接失败: {err:#}", dest.display());
+            }
+        }
+
+        db.delete_skill(&skill.id)?;
+        log::info!("已解除 {} 的部署，中央库内容保留", skill.id);
+        Ok(SkillUninstallResult {
+            backup_path: None,
+            preserved_pi_path: None,
+            pi_cleanup_incomplete: false,
+        })
     }
 
     /// Reuse an existing installation or reject a directory owned by another repo.
@@ -1022,6 +1196,7 @@ impl SkillService {
             installed_at: chrono::Utc::now().timestamp(),
             content_hash,
             updated_at: 0,
+            tags: Vec::new(),
         };
 
         Self::persist_and_sync_new_skill(db, &installed_skill, current_app)?;
@@ -1048,6 +1223,14 @@ impl SkillService {
         let skill = db
             .get_installed_skill(id)?
             .ok_or_else(|| anyhow!("Skill not found: {id}"))?;
+
+        // 中央库模式的技能本体不归 CC Switch 所有：只解除部署，不删库内容
+        if matches!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::SkillsManager
+        ) {
+            return Self::detach_library_skill(db, &skill);
+        }
 
         // DB 行可能被同步导入污染（远端快照 raw SQL 直接灌库，绕过安装期校验），
         // 也可能是 v3.11.0 引入 sanitize_install_name 之前留下的存量脏值
@@ -1657,6 +1840,7 @@ impl SkillService {
             installed_at: skill.installed_at,
             content_hash: new_hash,
             updated_at: chrono::Utc::now().timestamp(),
+            tags: skill.tags.clone(),
         };
 
         let mut updated_skill = if skill.apps.mcode {
@@ -1834,12 +2018,16 @@ impl SkillService {
 
         // 1. 解析旧目录和新目录（不改设置）
         let old_dir = Self::get_ssot_dir()?;
-        let new_dir = match target {
-            SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
-            SkillStorageLocation::Unified => {
-                crate::config::get_home_dir().join(".agents").join("skills")
-            }
-        };
+        // Skills Manager 中央库的文件归 Skills Manager 所有，CC Switch 只做链接部署，
+        // 绝不把技能搬进/搬出该库。
+        if matches!(target, SkillStorageLocation::SkillsManager) {
+            return Err(anyhow!(format_skill_error(
+                "SKILL_STORAGE_MANAGED_BY_SKILLS_MANAGER",
+                &[],
+                Some("Skills Manager 中央库由 Skills Manager 管理：CC Switch 只向各应用创建软链接，不迁移、不复制、不删除其中的技能。"),
+            )));
+        }
+        let new_dir = Self::storage_dir_for(target);
         fs::create_dir_all(&new_dir)?;
         Self::validate_skill_storage_destination(&new_dir)?;
 
@@ -2136,6 +2324,10 @@ impl SkillService {
     /// 扫描各应用目录，找出未被 CC Switch 管理的 Skills
     pub fn scan_unmanaged(db: &Arc<Database>) -> Result<Vec<UnmanagedSkill>> {
         let _state_guard = skill_state_read_guard();
+        // 中央库里的技能本来就是「已管理」的，先补录一遍，免得把自己的库当未管理技能列出来
+        if let Err(err) = Self::adopt_library_skills(db) {
+            log::warn!("补录 Skills Manager 中央库技能失败: {err:#}");
+        }
         let managed_skills = db.get_all_installed_skills()?;
         let managed_dirs: HashSet<String> = managed_skills
             .values()
@@ -2357,6 +2549,7 @@ impl SkillService {
                 installed_at: chrono::Utc::now().timestamp(),
                 content_hash,
                 updated_at: 0,
+                tags: Vec::new(),
             };
 
             // 保存到数据库
@@ -2401,17 +2594,72 @@ impl SkillService {
             .with_context(|| format!("创建符号链接失败: {} -> {}", src.display(), dest.display()))
     }
 
+    /// Windows 上优先用目录联接（junction）：创建时不要求管理员或开发者模式，
+    /// 失败再退回 symlink_dir。junction 与被链接的 agent 目录完全等价。
     #[cfg(windows)]
     fn create_symlink(src: &Path, dest: &Path) -> Result<()> {
-        std::os::windows::fs::symlink_dir(src, dest)
-            .with_context(|| format!("创建符号链接失败: {} -> {}", src.display(), dest.display()))
+        match Self::create_junction(src, dest) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                log::debug!(
+                    "junction 创建失败，改用 symlink_dir: {} -> {}: {err:#}",
+                    src.display(),
+                    dest.display()
+                );
+                std::os::windows::fs::symlink_dir(src, dest).with_context(|| {
+                    format!("创建符号链接失败: {} -> {}", src.display(), dest.display())
+                })
+            }
+        }
     }
 
-    /// 检查路径是否为符号链接
+    #[cfg(windows)]
+    fn create_junction(src: &Path, dest: &Path) -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：不弹出控制台窗口
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dest)
+            .arg(src)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .context("运行 mklink /J 失败")?;
+        if !output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(anyhow!(
+                "mklink /J 失败({}): {}{}",
+                output.status,
+                stdout.trim(),
+                stderr.trim()
+            ));
+        }
+        Ok(())
+    }
+
+    /// 检查路径是否为符号链接或 Windows 目录联接
+    ///
+    /// FileType::is_symlink() 对 junction（reparse tag MOUNT_POINT）返回 false，
+    /// 漏判会让链接目录被当成真实副本，卸载/重同步时误删或误复制内容。
     fn is_symlink(path: &Path) -> bool {
-        path.symlink_metadata()
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // FILE_ATTRIBUTE_REPARSE_POINT
+            const REPARSE_POINT: u32 = 0x400;
+            return path
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink() || (m.file_attributes() & REPARSE_POINT) != 0)
+                .unwrap_or(false);
+        }
+        #[cfg(not(windows))]
+        {
+            path.symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+        }
     }
 
     fn skill_exists_in_app(directory: &str, app: &AppType) -> bool {
@@ -2574,6 +2822,14 @@ impl SkillService {
 
     /// 获取当前同步方式配置
     fn get_sync_method() -> SyncMethod {
+        // 中央库（Skills Manager）模式只做链接投影：复制出去的副本会立刻偏离唯一真源，
+        // 用户选的 copy/auto 在这里一律按 symlink 处理。
+        if matches!(
+            crate::settings::get_skill_storage_location(),
+            SkillStorageLocation::SkillsManager
+        ) {
+            return SyncMethod::Symlink;
+        }
         crate::settings::get_skill_sync_method()
     }
 
@@ -2749,6 +3005,17 @@ impl SkillService {
             return false;
         }
 
+        // Windows junction 经 read_link 拿到的目标常带 \\?\ 前缀，直接比字符串会漏判，
+        // 先 canonicalize 再比一次，路径分隔与大小写差异也一并抹平。
+        let canonical_ssot = ssot_dir
+            .canonicalize()
+            .unwrap_or_else(|_| ssot_dir.to_path_buf());
+        if let Ok(resolved) = path.canonicalize() {
+            if resolved.starts_with(&canonical_ssot) {
+                return true;
+            }
+        }
+
         let Ok(target) = fs::read_link(path) else {
             return false;
         };
@@ -2816,18 +3083,24 @@ impl SkillService {
     }
 
     /// Skills 不由 `sync_to_app` 投影的应用：Claude Desktop、OpenClaw 不支持 Skills，
-    /// Pi 没有数据库列、按目录是否存在现算。这些应用的 skills 目录不归 CC Switch 管，
-    /// 同步时一个字节都不能碰——OpenClaw 自己的 `~/.openclaw/skills` 里和受管
-    /// Skill 同名的真实目录，否则会被当成「已关掉的投影」删掉。
+    /// Pi 没有数据库列、按目录是否存在现算，DSH 与 Trae CN 的技能目录由用户自己维护
+    /// （Trae CN 还有自己的 `skill-config.json`，CC Switch 不接管）。这些应用的 skills
+    /// 目录不归 CC Switch 管，同步时一个字节都不能碰——OpenClaw 自己的
+    /// `~/.openclaw/skills` 里和受管 Skill 同名的真实目录，否则会被当成「已关掉的投影」删掉。
+    /// 逐条开关仍走 `sync_to_app_dir`，所以「在 CC Switch 里启用某条 Skill」照常投影。
     fn is_sync_managed_app(app: &AppType) -> bool {
         !matches!(
             app,
-            AppType::ClaudeDesktop | AppType::OpenClaw | AppType::Pi | AppType::DeepSeekHarness
+            AppType::ClaudeDesktop
+                | AppType::OpenClaw
+                | AppType::Pi
+                | AppType::DeepSeekHarness
+                | AppType::TraeCn
         )
     }
 
     /// 「立即重新同步」：按数据库里的开关和当前同步方式，把 Skill 重新投影到各应用目录，
-    /// 逐应用报告结果（Claude Desktop、OpenClaw、Pi 不由这里同步，不在结果里）。
+    /// 逐应用报告结果（Claude Desktop、OpenClaw、Pi、DSH、Trae CN 不由这里同步，不在结果里）。
     pub fn resync_all_apps(db: &Arc<Database>) -> Vec<SkillAppSyncOutcome> {
         let _state_guard = skill_state_read_guard();
         AppType::all()
@@ -4315,6 +4588,7 @@ impl SkillService {
                 installed_at: chrono::Utc::now().timestamp(),
                 content_hash,
                 updated_at: 0,
+                tags: Vec::new(),
             };
 
             Self::persist_and_sync_new_skill(db, &skill, current_app)?;
@@ -4761,6 +5035,7 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
             installed_at: chrono::Utc::now().timestamp(),
             content_hash,
             updated_at: 0,
+            tags: Vec::new(),
         };
 
         db.save_skill(&skill)?;
@@ -6508,6 +6783,27 @@ mod tests {
         }
     }
 
+    /// 临时覆盖测试进程级目录环境变量；只恢复原值，互斥仍由 #[serial] 保证。
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     struct StorageLocationGuard(SkillStorageLocation);
     impl StorageLocationGuard {
         fn set(location: SkillStorageLocation) -> Self {
@@ -6537,6 +6833,7 @@ mod tests {
             installed_at: 0,
             content_hash: None,
             updated_at: 0,
+            tags: Vec::new(),
         }
     }
 
@@ -7708,5 +8005,105 @@ mod tests {
         // 切换供应商走的同一条同步也不能碰它
         SkillService::sync_to_app(&db, &AppType::OpenClaw).expect("no-op sync");
         assert!(own_skill.exists());
+    }
+
+    /// Skills Manager 中央库模式端到端：库里已有的技能要自动补录成受管项，开关只在应用
+    /// 目录建链接（不是复制），卸载只解除链接、库里的技能本体原样保留。
+    #[test]
+    #[serial_test::serial]
+    fn skills_manager_library_skill_is_adopted_linked_and_never_deleted() {
+        let home = tempdir().expect("home");
+        let _home = TestHomeGuard::set(home.path());
+        let _location = StorageLocationGuard::set(SkillStorageLocation::SkillsManager);
+        let _pi_dir =
+            crate::pi_config::test_support::TestAgentDir::at(&home.path().join(".agents"));
+
+        // 中央库由 Skills Manager 维护：这里只模拟它已经装好的一个技能
+        let library = SkillService::get_ssot_dir().expect("library dir");
+        let library_skill = library.join("library-demo");
+        write_skill(&library_skill, "library-demo");
+
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let installed = SkillService::get_all_installed(&db).expect("list installed");
+        let adopted = installed
+            .iter()
+            .find(|skill| skill.directory == "library-demo")
+            .expect("library skill must be adopted into the managed list");
+        assert_eq!(adopted.id, "library:library-demo");
+
+        let id = adopted.id.clone();
+        SkillService::toggle_app(&db, &id, &AppType::Claude, true).expect("enable for claude");
+        let app_dir = SkillService::get_app_skills_dir(&AppType::Claude).expect("claude dir");
+        let deployed = app_dir.join("library-demo");
+        assert!(
+            SkillService::is_symlink(&deployed),
+            "enabling must create a link into the library, not copy the skill"
+        );
+        assert!(deployed.join("SKILL.md").is_file());
+
+        SkillService::uninstall(&db, &id).expect("detach from app");
+        assert!(!SkillService::is_symlink(&deployed));
+        assert!(!deployed.exists());
+        assert!(
+            library_skill.join("SKILL.md").is_file(),
+            "uninstalling must never delete the Skills Manager central copy"
+        );
+        assert!(db.get_installed_skill(&id).expect("query skill").is_none());
+    }
+
+    /// 中央库目录缺失时应自动创建，并把读取结果视为空仓库；
+    /// 不能让“第一次使用 / 用户从未装过 Skills Manager”变成错误。
+    #[test]
+    #[serial_test::serial]
+    fn skills_manager_missing_library_is_created_and_reads_as_empty() {
+        let home = tempdir().expect("home");
+        let _home = TestHomeGuard::set(home.path());
+        let _location = StorageLocationGuard::set(SkillStorageLocation::SkillsManager);
+        let _pi_dir =
+            crate::pi_config::test_support::TestAgentDir::at(&home.path().join(".agents"));
+        // scan_unmanaged 会遍历所有 agent 目录；这些变量默认可能指向真实用户目录，
+        // 必须一并隔离，避免测试读到本机的 Hermes / DSH / Mcode 技能。
+        let _hermes_home = EnvVarGuard::set("HERMES_HOME", &home.path().join("hermes"));
+        let _dsh_home = EnvVarGuard::set("DSH_HOME", &home.path().join(".dsh"));
+        let _minimax_data = EnvVarGuard::set("MINIMAX_DATA_DIR", &home.path().join(".minimax"));
+        let _mavis_data = EnvVarGuard::set("MAVIS_DATA_DIR", &home.path().join(".mavis"));
+
+        // StorageLocationGuard 初始化设置时可能已经触发自动创建；先清掉，
+        // 确保下面每次读取都从“主仓库不存在”开始。
+        let manager_root = home.path().join(".skills-manager");
+        if manager_root.exists() {
+            fs::remove_dir_all(&manager_root).expect("clear test library");
+        }
+        let library = SkillService::storage_dir_for(SkillStorageLocation::SkillsManager);
+        assert_eq!(library, manager_root.join("skills"));
+        assert!(!library.exists(), "test home must start without library");
+
+        let db = Arc::new(Database::memory().expect("memory db"));
+        assert_eq!(
+            SkillService::adopt_library_skills(&db).expect("adopt empty library"),
+            0
+        );
+        assert!(
+            library.is_dir(),
+            "adopt must create the missing library dir"
+        );
+
+        fs::remove_dir_all(&manager_root).expect("clear library before get_all_installed");
+        assert!(
+            SkillService::get_all_installed(&db)
+                .expect("list installed from empty library")
+                .is_empty(),
+            "missing library must read as an empty repository"
+        );
+        assert!(library.is_dir(), "get_all_installed must recreate the dir");
+
+        fs::remove_dir_all(&manager_root).expect("clear library before scan_unmanaged");
+        assert!(
+            SkillService::scan_unmanaged(&db)
+                .expect("scan unmanaged from empty library")
+                .is_empty(),
+            "scanning must not fail or invent skills when the library was missing"
+        );
+        assert!(library.is_dir(), "scan_unmanaged must recreate the dir");
     }
 }

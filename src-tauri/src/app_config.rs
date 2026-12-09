@@ -23,6 +23,12 @@ pub struct McpApps {
     pub hermes: bool,
     #[serde(default)]
     pub pi: bool,
+    /// DeepSeek Harness：写 `cordis.patch.yml` 里的 `mcp-manager` 条目
+    #[serde(rename = "deepseek-harness", default)]
+    pub deepseek_harness: bool,
+    /// Trae CN：写 `User/mcp.json`
+    #[serde(rename = "trae-cn", default)]
+    pub trae_cn: bool,
 }
 
 impl McpApps {
@@ -39,7 +45,8 @@ impl McpApps {
             AppType::Mcode => self.mcode,
             AppType::Pi => self.pi,
             AppType::ClaudeDesktop => false,
-            AppType::DeepSeekHarness => false,
+            AppType::DeepSeekHarness => self.deepseek_harness,
+            AppType::TraeCn => self.trae_cn,
         }
     }
 
@@ -56,7 +63,8 @@ impl McpApps {
             AppType::Mcode => self.mcode = enabled,
             AppType::Pi => self.pi = enabled,
             AppType::ClaudeDesktop => {} // Claude Desktop 3P provider config doesn't support MCP here
-            AppType::DeepSeekHarness => {}
+            AppType::DeepSeekHarness => self.deepseek_harness = enabled,
+            AppType::TraeCn => self.trae_cn = enabled,
         }
     }
 
@@ -87,6 +95,12 @@ impl McpApps {
         if self.pi {
             apps.push(AppType::Pi);
         }
+        if self.deepseek_harness {
+            apps.push(AppType::DeepSeekHarness);
+        }
+        if self.trae_cn {
+            apps.push(AppType::TraeCn);
+        }
         apps
     }
 
@@ -100,6 +114,8 @@ impl McpApps {
             && !self.hermes
             && !self.mcode
             && !self.pi
+            && !self.deepseek_harness
+            && !self.trae_cn
     }
 }
 
@@ -122,6 +138,12 @@ pub struct SkillApps {
     pub hermes: bool,
     #[serde(default)]
     pub pi: bool,
+    /// DeepSeek Harness：`~/.dsh/skills`
+    #[serde(rename = "deepseek-harness", default)]
+    pub deepseek_harness: bool,
+    /// Trae CN：`~/.trae-cn/skills`（不接管 `skill-config.json`）
+    #[serde(rename = "trae-cn", default)]
+    pub trae_cn: bool,
 }
 
 impl SkillApps {
@@ -138,7 +160,8 @@ impl SkillApps {
             AppType::Mcode => self.mcode,
             AppType::OpenClaw => false, // OpenClaw doesn't support Skills
             AppType::ClaudeDesktop => false,
-            AppType::DeepSeekHarness => false,
+            AppType::DeepSeekHarness => self.deepseek_harness,
+            AppType::TraeCn => self.trae_cn,
         }
     }
 
@@ -155,7 +178,8 @@ impl SkillApps {
             AppType::Mcode => self.mcode = enabled,
             AppType::OpenClaw => {} // OpenClaw doesn't support Skills, ignore
             AppType::ClaudeDesktop => {} // Claude Desktop 3P profiles don't use CC Switch skill sync
-            AppType::DeepSeekHarness => {}
+            AppType::DeepSeekHarness => self.deepseek_harness = enabled,
+            AppType::TraeCn => self.trae_cn = enabled,
         }
     }
 
@@ -186,6 +210,12 @@ impl SkillApps {
         if self.pi {
             apps.push(AppType::Pi);
         }
+        if self.deepseek_harness {
+            apps.push(AppType::DeepSeekHarness);
+        }
+        if self.trae_cn {
+            apps.push(AppType::TraeCn);
+        }
         apps
     }
 
@@ -199,6 +229,8 @@ impl SkillApps {
             && !self.hermes
             && !self.mcode
             && !self.pi
+            && !self.deepseek_harness
+            && !self.trae_cn
     }
 
     /// 仅启用指定应用（其他应用设为禁用）
@@ -258,6 +290,9 @@ pub struct InstalledSkill {
     /// 最近更新时间（Unix 时间戳，0 = 从未更新）
     #[serde(default)]
     pub updated_at: i64,
+    /// 用户自定义标签（与 MCP 的 tags 语义不同：skill 标签用于场景/preset 归类）
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// 未管理的 Skill（在应用目录中发现但未被 CC Switch 管理）
@@ -425,6 +460,13 @@ pub enum AppType {
         alias = "dsh"
     )]
     DeepSeekHarness,
+    #[serde(
+        rename = "trae-cn",
+        alias = "traecn",
+        alias = "trae_cn",
+        alias = "traeCN"
+    )]
+    TraeCn,
     Mcode,
 }
 
@@ -441,6 +483,7 @@ impl AppType {
             AppType::Hermes => "hermes",
             AppType::Pi => "pi",
             AppType::DeepSeekHarness => "deepseek-harness",
+            AppType::TraeCn => "trae-cn",
             AppType::Mcode => "mcode",
         }
     }
@@ -484,6 +527,7 @@ impl AppType {
             AppType::Hermes,
             AppType::Pi,
             AppType::DeepSeekHarness,
+            AppType::TraeCn,
             AppType::Mcode,
         ]
         .into_iter()
@@ -508,11 +552,12 @@ impl FromStr for AppType {
             "deepseek-harness" | "deepseek_harness" | "deepseekharness" | "dsh" => {
                 Ok(AppType::DeepSeekHarness)
             }
+            "trae-cn" | "trae_cn" | "traecn" => Ok(AppType::TraeCn),
             "mcode" => Ok(AppType::Mcode),
             other => Err(AppError::localized(
                 "unsupported_app",
-                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, deepseek-harness, mcode。"),
-                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, deepseek-harness (dsh), mcode."),
+                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, deepseek-harness, trae-cn, mcode。"),
+                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, deepseek-harness (dsh), trae-cn, mcode."),
             )),
         }
     }
@@ -552,7 +597,7 @@ impl CommonConfigSnippets {
             AppType::OpenCode => self.opencode.as_ref(),
             AppType::OpenClaw => self.openclaw.as_ref(),
             AppType::Hermes => self.hermes.as_ref(),
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => None,
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => None,
         }
     }
 
@@ -567,7 +612,7 @@ impl CommonConfigSnippets {
             AppType::OpenCode => self.opencode = snippet,
             AppType::OpenClaw => self.openclaw = snippet,
             AppType::Hermes => self.hermes = snippet,
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => {}
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {}
         }
     }
 }
@@ -893,7 +938,9 @@ impl MultiAppConfig {
             AppType::Hermes => &mut config.prompts.hermes.prompts,
             // Pi was added after prompts moved to SQLite. Keeping it out of
             // this legacy config avoids a second, unused prompt state.
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => return Ok(false),
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {
+                return Ok(false)
+            }
         };
 
         prompts.insert(id, prompt);
@@ -937,7 +984,10 @@ impl MultiAppConfig {
                 AppType::OpenCode => &self.mcp.opencode.servers,
                 AppType::OpenClaw => continue, // OpenClaw MCP is still in development, skip
                 AppType::Hermes => continue,   // Hermes didn't exist in v3.6.x, skip
-                AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => continue, // Pi didn't exist in v3.6.x, skip
+                // Pi / DSH / Trae CN didn't exist in v3.6.x, skip
+                AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {
+                    continue
+                }
             };
 
             for (id, entry) in old_servers {

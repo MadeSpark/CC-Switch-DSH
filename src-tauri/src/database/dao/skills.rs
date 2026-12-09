@@ -13,6 +13,16 @@ use crate::services::skill::SkillRepo;
 use indexmap::IndexMap;
 use rusqlite::params;
 
+/// 数据库中的 tags 是 JSON 数组文本；旧数据或脏数据一律降级为空列表。
+fn parse_tags(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .unwrap_or_default()
+}
+
+fn tags_to_json(tags: &[String]) -> String {
+    serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
+}
+
 impl Database {
     // ========== InstalledSkill CRUD ==========
 
@@ -23,7 +33,8 @@ impl Database {
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
                         readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at, enabled_mcode
+                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at, enabled_mcode,
+                        enabled_deepseek_harness, enabled_trae_cn, tags
                  FROM skills ORDER BY name ASC",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -48,10 +59,13 @@ impl Database {
                         hermes: row.get(13)?,
                         pi: false,
                         mcode: row.get(17)?,
+                        deepseek_harness: row.get(18)?,
+                        trae_cn: row.get(19)?,
                     },
                     installed_at: row.get(14)?,
                     content_hash: row.get(15)?,
                     updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                    tags: parse_tags(row.get::<_, Option<String>>(20)?.as_deref()),
                 })
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -71,7 +85,8 @@ impl Database {
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
                         readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at, enabled_mcode
+                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at, enabled_mcode,
+                        enabled_deepseek_harness, enabled_trae_cn, tags
                  FROM skills WHERE id = ?1",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -95,10 +110,13 @@ impl Database {
                     hermes: row.get(13)?,
                     pi: false,
                     mcode: row.get(17)?,
+                    deepseek_harness: row.get(18)?,
+                    trae_cn: row.get(19)?,
                 },
                 installed_at: row.get(14)?,
                 content_hash: row.get(15)?,
                 updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                tags: parse_tags(row.get::<_, Option<String>>(20)?.as_deref()),
             })
         });
 
@@ -116,8 +134,8 @@ impl Database {
             "INSERT OR REPLACE INTO skills
              (id, name, description, directory, repo_owner, repo_name, repo_branch,
               readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes,
-              installed_at, content_hash, updated_at, enabled_mcode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+              installed_at, content_hash, updated_at, enabled_mcode, enabled_deepseek_harness, enabled_trae_cn, tags)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 skill.id,
                 skill.name,
@@ -137,6 +155,9 @@ impl Database {
                 skill.content_hash,
                 skill.updated_at,
                 skill.apps.mcode,
+                skill.apps.deepseek_harness,
+                skill.apps.trae_cn,
+                tags_to_json(&skill.tags),
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -205,8 +226,20 @@ impl Database {
         let conn = lock_conn!(self.conn);
         let affected = conn
             .execute(
-                "UPDATE skills SET enabled_claude = ?1, enabled_codex = ?2, enabled_gemini = ?3, enabled_grokbuild = ?4, enabled_opencode = ?5, enabled_hermes = ?6, enabled_mcode = ?8 WHERE id = ?7",
-                params![apps.claude, apps.codex, apps.gemini, apps.grokbuild, apps.opencode, apps.hermes, id, apps.mcode],
+                "UPDATE skills SET enabled_claude = ?1, enabled_codex = ?2, enabled_gemini = ?3, enabled_grokbuild = ?4, enabled_opencode = ?5, enabled_hermes = ?6, enabled_mcode = ?8, enabled_deepseek_harness = ?9, enabled_trae_cn = ?10 WHERE id = ?7",
+                params![apps.claude, apps.codex, apps.gemini, apps.grokbuild, apps.opencode, apps.hermes, id, apps.mcode, apps.deepseek_harness, apps.trae_cn],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    /// 仅更新 Skill 的自定义标签
+    pub fn update_skill_tags(&self, id: &str, tags: &[String]) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let affected = conn
+            .execute(
+                "UPDATE skills SET tags = ?1 WHERE id = ?2",
+                params![tags_to_json(tags), id],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(affected > 0)
@@ -327,6 +360,7 @@ mod tests {
             installed_at: 1,
             content_hash: Some(format!("{name}-hash")),
             updated_at: 2,
+            tags: Vec::new(),
         }
     }
 

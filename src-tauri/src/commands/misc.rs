@@ -508,6 +508,12 @@ fn build_tool_lifecycle_command(
     action: ToolLifecycleAction,
     wsl_shell_by_tool: Option<&HashMap<String, WslShellPreferenceInput>>,
 ) -> Result<String, String> {
+    // DSH Desktop 的安装 / 更新有专用命令（下载、校验、NSIS/macOS 安装），
+    // 不能落入通用 CLI 生命周期命令。
+    if tools.contains(&"dsh") {
+        return Err("DeepSeek Harness 安装 / 更新请使用 DSH Desktop 专用命令".to_string());
+    }
+
     let mut lines = Vec::new();
 
     #[cfg(not(target_os = "windows"))]
@@ -1159,8 +1165,10 @@ async fn get_single_tool_version_impl(
             fetch_npm_latest_for_tool(&client, "@earendil-works/pi-coding-agent", tool, local).await
         }
         "mcode" => fetch_npm_latest_for_tool(&client, "@minimax-ai/code", tool, local).await,
-        // DSH Desktop 走自己的分发渠道，不在 npm/GitHub release 上查最新版。
-        "dsh" => None,
+        // DSH Desktop 走官方 generic feed；详见 dsh_desktop.rs。
+        "dsh" => super::dsh_desktop::fetch_latest_version_for_channel()
+            .await
+            .ok(),
         _ => None,
     };
 

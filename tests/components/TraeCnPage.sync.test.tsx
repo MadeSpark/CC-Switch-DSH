@@ -117,8 +117,50 @@ describe("Trae CN page auto sync", () => {
     expect(traeCnApi.apply).not.toHaveBeenCalled();
   });
 
-  it("keeps a manual resync entry when the automatic sync fails", async () => {
-    vi.mocked(traeCnApi.apply).mockRejectedValue(new Error("boom"));
+  it("retries the sync automatically after a failure, without a resync button", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(traeCnApi.apply)
+        .mockRejectedValueOnce(new Error("boom"))
+        .mockResolvedValue(applyReport);
+      vi.mocked(traeCnApi.getState).mockResolvedValue({
+        mode: "route",
+        activeProviderId: "deepseek",
+        applied: [],
+        lastAppliedAt: null,
+        auth: { signedIn: true, account: "tester" },
+      });
+      vi.mocked(traeCnApi.listProviders).mockResolvedValue([provider]);
+
+      const { getByText } = render(<TraeCnPage />);
+
+      // 首次同步失败：出现轻量失败文案，但没有「重新同步」按钮。
+      await vi.advanceTimersByTimeAsync(800);
+      expect(getByText("同步到 Trae 失败，将自动重试。")).toBeInTheDocument();
+      expect(
+        vi.mocked(traeCnApi.apply).mock.calls.filter(([m]) => m === "route")
+          .length,
+      ).toBe(1);
+
+      // 退避后自动重试成功，失败文案消失。
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(
+        vi.mocked(traeCnApi.apply).mock.calls.filter(([m]) => m === "route")
+          .length,
+      ).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("migrates the legacy direct mode to route (direct cannot log usage)", async () => {
+    vi.mocked(traeCnApi.setMode).mockResolvedValue({
+      mode: "route",
+      activeProviderId: "deepseek",
+      applied: [],
+      lastAppliedAt: null,
+      auth: { signedIn: true, account: "tester" },
+    });
     vi.mocked(traeCnApi.getState).mockResolvedValue({
       mode: "direct",
       activeProviderId: null,
@@ -128,14 +170,13 @@ describe("Trae CN page auto sync", () => {
     });
     vi.mocked(traeCnApi.listProviders).mockResolvedValue([provider]);
 
-    const { findByText, getByRole } = render(<TraeCnPage />);
+    render(<TraeCnPage />);
 
-    expect(
-      await findByText("同步到 Trae 失败，可点右上角「重新同步」。"),
-    ).toBeInTheDocument();
-    expect(getByRole("button", { name: "重新同步" })).toBeInTheDocument();
-    // 失败后不自动重试，等用户手动点。
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    expect(traeCnApi.apply).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(traeCnApi.setMode).toHaveBeenCalledWith("route", "deepseek"),
+    );
+    await waitFor(() =>
+      expect(traeCnApi.apply).toHaveBeenCalledWith("route", "deepseek"),
+    );
   });
 });

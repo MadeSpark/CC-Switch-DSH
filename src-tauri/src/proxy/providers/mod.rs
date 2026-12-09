@@ -215,7 +215,10 @@ impl ProviderType {
             }
             AppType::GrokBuild => ProviderType::Codex,
             AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => ProviderType::Codex,
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => return None,
+            // Trae CN 走自己的供应商子系统，没有通用适配器。
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {
+                return None
+            }
         };
         Some(provider_type)
     }
@@ -271,7 +274,7 @@ pub fn get_adapter(app_type: &AppType) -> Option<Box<dyn ProviderAdapter>> {
         AppType::Gemini => Box::new(GeminiAdapter::new()),
         AppType::GrokBuild => Box::new(CodexAdapter::new()),
         AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => Box::new(CodexAdapter::new()),
-        AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => return None,
+        AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => return None,
     })
 }
 

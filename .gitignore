@@ -43,3 +43,7 @@ docs/agent-memory/
 docs/superpowers/
 AGENTS.md
 .workbuddy/
+
+# Local E2E runtime artifacts (scripts and docs stay tracked)
+_e2e/app-launch.log
+_e2e/app.pid.json

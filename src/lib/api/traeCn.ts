@@ -55,10 +55,14 @@ export interface TraeAuthSummary {
   error?: string | null;
 }
 
-export type TraeCnMode = "direct" | "route" | "aggregate";
+/** Trae 页面只支持「路由 / 聚合」：直连会把明文 API Key 写进 Trae 云端且无法统计用量，已移除。 */
+export type TraeCnMode = "route" | "aggregate";
+
+/** 后端可能残留旧配置 direct；读取时按路由迁移处理。 */
+export type TraeCnStoredMode = TraeCnMode | "direct";
 
 export interface TraeCnState {
-  mode: TraeCnMode;
+  mode: TraeCnStoredMode;
   activeProviderId?: string | null;
   applied: TraeAppliedModel[];
   lastAppliedAt?: number | null;

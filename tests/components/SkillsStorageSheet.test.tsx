@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   installed: [] as { id: string }[],
   updateSettings: vi.fn(),
   autoSaveSettings: vi.fn(),
+  refresh: vi.fn(),
   resync: vi.fn(),
   migrate: vi.fn(),
   openDir: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock("@/hooks/useSettings", () => ({
 
 vi.mock("@/hooks/useSkills", () => ({
   useInstalledSkills: () => ({ data: m.installed }),
+  useRefreshSkillsList: () => m.refresh,
   useCcSwitchSkillsDir: () => ({ data: "/Users/jason/.cc-switch/skills" }),
   useResyncSkillsToApps: () => ({ mutateAsync: m.resync, isPending: false }),
 }));
@@ -57,11 +59,18 @@ const radio = (name: string | RegExp) => screen.getByRole("radio", { name });
 const moveButton = () =>
   screen.getByRole("button", { name: /skills\.storageSheet\.move$/ });
 
+// 「移动到别的自建库」和「只切到中央库」共用同一个按钮，只是文案不同
+const actionButton = () =>
+  screen.getByRole("button", {
+    name: /skills\.storageSheet\.(move|switchOnly)$/,
+  });
+
 describe("SkillsStorageSheet", () => {
   beforeEach(() => {
     m.settings = { skillStorageLocation: "cc_switch", skillSyncMethod: "auto" };
     m.installed = [];
     m.autoSaveSettings.mockResolvedValue(undefined);
+    m.refresh.mockResolvedValue(undefined);
   });
 
   it.each(["auto", "symlink", "copy"] as const)(
@@ -100,6 +109,23 @@ describe("SkillsStorageSheet", () => {
     });
   });
 
+  it("locks the sync method to links while the library is the master copy", () => {
+    m.settings = {
+      skillStorageLocation: "skills_manager",
+      skillSyncMethod: "copy",
+    };
+    renderDialog();
+
+    const symlink = radio(/skills\.storageSheet\.syncSymlink/);
+    expect(symlink).toBeChecked();
+    expect(symlink).toBeDisabled();
+    expect(radio(/skills\.storageSheet\.syncCopy/)).toBeDisabled();
+    expect(radio("skills.storageSheet.syncAuto")).toBeDisabled();
+    expect(
+      screen.getByText("skills.storageSheet.libraryForcesSymlink"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the real CC Switch folder and opens it", async () => {
     m.openDir.mockResolvedValue(undefined);
     renderDialog();
@@ -119,13 +145,13 @@ describe("SkillsStorageSheet", () => {
     renderDialog();
 
     expect(radio("skills.storageSheet.locationCcSwitch")).toBeChecked();
-    expect(moveButton()).toBeDisabled();
+    expect(actionButton()).toBeDisabled();
     // 原因是看得见的一行，按钮用 aria-describedby 指向它
-    expect(moveButton()).toHaveAccessibleDescription(
-      "skills.storageSheet.moveHint",
+    expect(actionButton()).toHaveAccessibleDescription(
+      "skills.storageSheet.switchHint",
     );
 
-    await userEvent.click(moveButton());
+    await userEvent.click(actionButton());
     expect(
       screen.queryByText("skills.storageSheet.moveConfirmTitle"),
     ).not.toBeInTheDocument();
@@ -164,6 +190,36 @@ describe("SkillsStorageSheet", () => {
     );
     expect(m.toastSuccess).toHaveBeenCalledWith(
       "skills.storageSheet.moveDone",
+      expect.anything(),
+    );
+  });
+  it("switches to the Skills Manager library without moving any files", async () => {
+    m.installed = [{ id: "a" }, { id: "b" }];
+    renderDialog();
+
+    await userEvent.click(
+      radio(/skills\.storageSheet\.locationSkillsManager/),
+    );
+    expect(screen.getByText("~/.skills-manager/skills")).toBeInTheDocument();
+    await userEvent.click(actionButton());
+
+    await waitFor(() =>
+      expect(m.updateSettings).toHaveBeenCalledWith({
+        skillStorageLocation: "skills_manager",
+      }),
+    );
+    expect(m.autoSaveSettings).toHaveBeenCalledWith({
+      skillStorageLocation: "skills_manager",
+    });
+    // 切过去后重拉列表，中央库已有技能才会补录进「已安装」
+    expect(m.refresh).toHaveBeenCalledTimes(1);
+    // 中央库的文件归 Skills Manager，CC Switch 不搬任何东西
+    expect(m.migrate).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("skills.storageSheet.moveConfirmTitle"),
+    ).not.toBeInTheDocument();
+    expect(m.toastSuccess).toHaveBeenCalledWith(
+      "skills.storageSheet.switchDone",
       expect.anything(),
     );
   });

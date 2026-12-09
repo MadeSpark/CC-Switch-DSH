@@ -84,7 +84,9 @@ impl Database {
             enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
             enabled_mcode BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
-            enabled_pi BOOLEAN NOT NULL DEFAULT 0
+            enabled_pi BOOLEAN NOT NULL DEFAULT 0,
+            enabled_deepseek_harness BOOLEAN NOT NULL DEFAULT 0,
+            enabled_trae_cn BOOLEAN NOT NULL DEFAULT 0
         )",
             [],
         )
@@ -115,6 +117,9 @@ impl Database {
             enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
             enabled_mcode BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
+            enabled_deepseek_harness BOOLEAN NOT NULL DEFAULT 0,
+            enabled_trae_cn BOOLEAN NOT NULL DEFAULT 0,
+            tags TEXT NOT NULL DEFAULT '[]',
             installed_at INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,
             updated_at INTEGER NOT NULL DEFAULT 0
@@ -132,6 +137,9 @@ impl Database {
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // 6b. 资产预设表（MCP / Skills 的「场景」分组，对应 skills-manager 的 preset）
+        Self::create_asset_presets(conn)?;
 
         // 7. Settings 表
         conn.execute(
@@ -591,6 +599,37 @@ impl Database {
                             )?;
                         }
                         Self::set_user_version(conn, 20)?;
+                    }
+                    20 => {
+                        log::info!(
+                            "迁移数据库从 v20 到 v21（MCP/Skills 支持 DeepSeek Harness、Trae CN，新增 skill 标签与资产预设表）"
+                        );
+                        for table in ["mcp_servers", "skills"] {
+                            if Self::table_exists(conn, table)? {
+                                Self::add_column_if_missing(
+                                    conn,
+                                    table,
+                                    "enabled_deepseek_harness",
+                                    "BOOLEAN NOT NULL DEFAULT 0",
+                                )?;
+                                Self::add_column_if_missing(
+                                    conn,
+                                    table,
+                                    "enabled_trae_cn",
+                                    "BOOLEAN NOT NULL DEFAULT 0",
+                                )?;
+                            }
+                        }
+                        if Self::table_exists(conn, "skills")? {
+                            Self::add_column_if_missing(
+                                conn,
+                                "skills",
+                                "tags",
+                                "TEXT NOT NULL DEFAULT '[]'",
+                            )?;
+                        }
+                        Self::create_asset_presets(conn)?;
+                        Self::set_user_version(conn, 21)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -3771,6 +3810,32 @@ impl Database {
             .map_err(|e| AppError::Database(format!("为表 {table} 添加列 {column} 失败: {e}")))?;
         log::info!("已为表 {table} 添加缺失列 {column}");
         Ok(true)
+    }
+
+    /// 资产预设表（MCP / Skills 的场景分组）。
+    ///
+    /// `item_ids` 存 JSON 数组（MCP server id 或 skill id），`kind` 区分
+    /// `mcp` / `skill`。`(kind, name)` 唯一，避免同名场景重复。
+    fn create_asset_presets(conn: &Connection) -> Result<(), AppError> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS asset_presets (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('mcp','skill')),
+                name TEXT NOT NULL,
+                item_ids TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("创建 asset_presets 表失败: {e}")))?;
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_presets_kind_name
+                ON asset_presets(kind, name)",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("创建 asset_presets 唯一索引失败: {e}")))?;
+        Ok(())
     }
 }
 

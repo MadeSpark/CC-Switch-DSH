@@ -34,6 +34,19 @@ export function useInstalledSkills() {
   });
 }
 
+/**
+ * 刷新「已安装」列表和 SSOT 目录展示，不动任何文件。
+ * 切换存储位置（尤其是切到 Skills Manager 中央库、需要重新补录）之后调用。
+ */
+export function useRefreshSkillsList() {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
+      queryClient.invalidateQueries({ queryKey: ["skills", "ccSwitchDir"] }),
+    ]);
+}
+
 export function useSkillBackups() {
   return useQuery({
     queryKey: ["skills", "backups"],

@@ -19,6 +19,8 @@ mod hermes;
 mod opencode;
 mod validation;
 
+pub use validation::validate_server_spec;
+
 // 重新导出公共 API
 pub use claude::{
     import_from_claude, remove_server_from_claude, sync_enabled_to_claude,
@@ -39,5 +41,9 @@ pub use opencode::{
     import_from_opencode, remove_server_from_opencode, sync_single_server_to_opencode,
 };
 
+// DSH / Trae CN 由各自的适配器在保存时同步（见 dsh.rs、trae_cn.rs），
+// 不属于「无配置目录」的跳过项。
+pub(crate) mod dsh;
 pub(crate) mod mcode;
 pub(crate) mod pi;
+pub(crate) mod trae_cn;

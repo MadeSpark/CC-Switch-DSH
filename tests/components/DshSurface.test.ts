@@ -4,24 +4,25 @@ import {
   appPageBelongsTo,
   normalizeSettingsSection,
   sharedFeatureAppOf,
-  supportsMcp,
-  supportsSkills,
 } from "@/lib/navigation";
+import { MCP_APP_IDS, SKILLS_APP_IDS } from "@/config/appConfig";
 
 describe("DeepSeek Harness navigation capabilities", () => {
-  it("keeps DSH on its own app page and shares no unsupported MCP/Skills entry", () => {
+  it("keeps DSH on its own app page", () => {
     expect(sharedFeatureAppOf("deepseek-harness")).toBe("deepseek-harness");
     expect(appPageBelongsTo("providers", "deepseek-harness")).toBe(true);
     expect(appPageBelongsTo("workspace", "deepseek-harness")).toBe(false);
-    expect(supportsMcp("deepseek-harness")).toBe(false);
-    expect(supportsSkills("deepseek-harness")).toBe(false);
   });
 
-  it("keeps supported global capabilities for compatible applications", () => {
-    expect(supportsMcp("claude")).toBe(true);
-    expect(supportsSkills("claude")).toBe(true);
-    expect(supportsMcp("pi")).toBe(false);
-    expect(supportsSkills("openclaw")).toBe(false);
+  it("把 MCP / Skills 从按应用门控改成跨应用资产中心", () => {
+    // 入口移到侧栏左下角后不再有 supportsMcp/supportsSkills；
+    // 能力改由 MCP_APP_IDS / SKILLS_APP_IDS 表达
+    for (const app of ["deepseek-harness", "trae-cn"] as const) {
+      expect(MCP_APP_IDS).toContain(app);
+      expect(SKILLS_APP_IDS).toContain(app);
+    }
+    expect(MCP_APP_IDS).not.toContain("claude-desktop");
+    expect(SKILLS_APP_IDS).not.toContain("openclaw");
   });
 });
 

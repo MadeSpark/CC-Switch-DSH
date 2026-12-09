@@ -9,7 +9,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  Upload,
 } from "lucide-react";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -99,6 +98,9 @@ function fromFormValues(
   };
 }
 
+/** 自动重试上限：连续失败这么多次后停下，等用户下次改动再重新开始。 */
+const RETRY_MAX = 5;
+
 export function TraeCnPage() {
   const { t } = useTranslation();
   const [state, setState] = useState<TraeCnState | null>(null);
@@ -139,7 +141,8 @@ export function TraeCnPage() {
     void refresh();
   }, [refresh]);
 
-  const mode: TraeCnMode = state?.mode ?? "direct";
+  /** 界面只暴露路由 / 聚合；旧配置里残留的 direct 一律按路由处理（直连已下线）。 */
+  const mode: TraeCnMode = state?.mode === "aggregate" ? "aggregate" : "route";
   const activeProviderId = state?.activeProviderId ?? null;
 
   const activeProvider = useMemo(
@@ -163,6 +166,9 @@ export function TraeCnPage() {
   const runApplyRef = useRef<(silent: boolean) => Promise<void>>(
     async () => undefined,
   );
+
+  /** 连续自动重试的次数；成功或用户再次变更后归零，超过上限就停下等下次变更。 */
+  const retryAttempt = useRef(0);
 
   const runApply = useCallback(
     async (silent: boolean) => {
@@ -191,12 +197,12 @@ export function TraeCnPage() {
           return;
         }
         const currentMode = modeRef.current;
-        const routeId =
-          currentMode === "direct" ? null : activeProviderIdRef.current;
+        const routeId = activeProviderIdRef.current;
         const report = await traeCnApi.apply(currentMode, routeId);
         setLastReport(
           report.warnings.length > 0 ? report.warnings.join("\n") : null,
         );
+        retryAttempt.current = 0;
         setNeedsSync(false);
         const changed = report.added + report.updated + report.deleted;
         if (!silent && changed > 0) {
@@ -207,9 +213,12 @@ export function TraeCnPage() {
         await refresh(true);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        retryAttempt.current += 1;
         setNeedsSync(true);
         setSyncError(message);
-        if (!silent) toast.error(message);
+        setSyncNonce((value) => value + 1);
+        // 只在第一次失败时弹 toast；自动重试期间只保留页面上的轻量状态文案。
+        if (!silent && retryAttempt.current === 1) toast.error(message);
       } finally {
         syncQueue.current.running = false;
         setSyncing(false);
@@ -223,30 +232,31 @@ export function TraeCnPage() {
   );
   runApplyRef.current = runApply;
 
-  /** 记一次「需要同步」：去抖后自动跑，失败则保留可点「重新同步」。 */
+  /** 记一次「需要同步」：去抖后自动跑，失败也按退避自动重试，全程无需手动点按钮。 */
   const requestSync = useCallback(() => {
+    retryAttempt.current = 0;
     setNeedsSync(true);
     setSyncNonce((value) => value + 1);
   }, []);
 
   const signedIn = Boolean(state?.auth?.signedIn);
-  /** 已经处理过的请求序号：失败后不自动重试，等用户点「重新同步」。 */
-  const syncedNonce = useRef(0);
 
   useEffect(() => {
-    // 未登录时只记「待同步」，登录后再补；失败过就等用户点「重新同步」，不自动重试。
+    // 未登录时只记「待同步」，登录后再补；失败按指数退避自动重试（上限 5 次）。
     if (!needsSync || !signedIn) return;
-    if (syncedNonce.current === syncNonce) return;
+    if (retryAttempt.current >= RETRY_MAX) return;
+    const delay = Math.min(700 * 2 ** retryAttempt.current, 15000);
     const timer = window.setTimeout(() => {
-      syncedNonce.current = syncNonce;
       void runApply(false);
-    }, 700);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [needsSync, signedIn, syncNonce, runApply]);
 
   // 路由模式必须有一个可用的供应商（比如删掉了当前路由的那家）：没有就落到第一个。
+  // 存量 direct 配置也在这里被改写成 route：直连在 Trae 侧统计不到 token 用量，已下线。
   useEffect(() => {
-    if (!state || state.mode !== "route" || providers.length === 0) return;
+    if (!state || (state.mode !== "route" && state.mode !== "direct")) return;
+    if (providers.length === 0) return;
     const current = state.activeProviderId;
     if (current && providers.some((provider) => provider.id === current)) return;
     const fallback = providers[0].id;
@@ -376,7 +386,7 @@ export function TraeCnPage() {
         icon={<AppGlyph app="trae-cn" size={20} badgeClassName="bg-app" />}
         title={APP_DISPLAY_NAME["trae-cn"]}
         subtitle={t("traeCn.subtitle", {
-          defaultValue: "自定义 API 模型：直连 / 路由 / 聚合",
+          defaultValue: "自定义 API 模型：路由 / 聚合",
         })}
         actions={
           <>
@@ -389,35 +399,20 @@ export function TraeCnPage() {
               <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
               {t("common.refresh", { defaultValue: "刷新" })}
             </Button>
-            {needsSync && signedIn && (
-              <Button
-                variant="neutral"
-                size="regular"
-                disabled={syncing}
-                onClick={() => void runApply(false)}
-              >
-                {syncing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Upload className="h-4 w-4" />
-                )}
-                {t("traeCn.sync.resync", { defaultValue: "重新同步" })}
-              </Button>
-            )}
             <Button
               variant="solid"
               size="regular"
               onClick={() => setAddOpen(true)}
             >
               <Plus className="h-4 w-4" />
-              {t("traeCn.addProvider", { defaultValue: "添加供应商" })}
+              {t("traeCn.addProvider", { defaultValue: "新增供应商" })}
             </Button>
           </>
         }
       />
 
       <ModeTabs
-        modes={["direct", "route", "aggregate"] as const}
+        modes={["route", "aggregate"] as const}
         active={mode}
         view={mode}
         onView={(next) => void changeMode(next)}
@@ -427,7 +422,6 @@ export function TraeCnPage() {
         help={{
           title: t("traeCn.mode.label", { defaultValue: "连接模式" }),
           lines: [
-            t("traeCn.mode.directHint"),
             t("traeCn.mode.routeHint"),
             t("traeCn.mode.aggregateHint"),
           ],
@@ -506,7 +500,7 @@ export function TraeCnPage() {
                         defaultValue: "配置已保存，等 Trae 登录后自动同步。",
                       })
                     : t("traeCn.sync.failed", {
-                        defaultValue: "同步到 Trae 失败，可点右上角「重新同步」。",
+                        defaultValue: "同步到 Trae 失败，将自动重试。",
                       })}
               </div>
               {!syncing && syncError && (

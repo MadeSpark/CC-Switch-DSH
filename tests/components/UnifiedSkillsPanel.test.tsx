@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
@@ -153,7 +154,12 @@ const makeSkill = (overrides: Overrides = {}): InstalledSkill => {
 
 const renderPanel = (
   props: React.ComponentProps<typeof UnifiedSkillsPanel> = {},
-) => render(<UnifiedSkillsPanel {...props} />);
+) =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UnifiedSkillsPanel {...props} />
+    </QueryClientProvider>,
+  );
 
 const columns = () =>
   screen.getAllByRole("button", { name: /appMatrix.columnAria/ });

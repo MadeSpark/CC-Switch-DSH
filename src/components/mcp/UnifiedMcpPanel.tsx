@@ -27,7 +27,7 @@ import {
   useResyncMcpToApps,
   useToggleMcpApp,
 } from "@/hooks/useMcp";
-import type { McpServer } from "@/types";
+import { BUILTIN_MCP_ID, type McpServer } from "@/types";
 import type { McpAppSyncOutcome } from "@/lib/api/mcp";
 import { MCP_APP_IDS, isMcpAppId, type McpAppId } from "@/config/appConfig";
 import { mcpPresets } from "@/config/mcpPresets";
@@ -48,6 +48,7 @@ import {
 import { DisclosureButton, V7ConfirmDialog, V7Dialog } from "./formBits";
 import { summaryOf, transportOf } from "./mcpDraft";
 import { useVisibleAppIds } from "./useVisibleAppIds";
+import { AssetPresetBar } from "@/components/presets/AssetPresetBar";
 
 function getMcpSearchText(id: string, server: McpServer): string {
   const spec = server.server ?? {};
@@ -88,10 +89,17 @@ const IMPORT_SOURCE_FILES: Record<
   hermes: { file: "~/.hermes/config.yaml" },
   pi: { file: "~/.pi/agent/mcp.json" },
   mcode: { file: "~/.minimax/mcp.json" },
+  "deepseek-harness": { file: "~/.dsh/profiles/<profile>/cordis.patch.yml" },
+  "trae-cn": { file: "%APPDATA%\\Trae CN\\User\\mcp.json" },
 };
 
 /** 先写配置文件、成功后才入库的应用：写失败时开关没变，重试要逐行重写 */
-const WRITE_THEN_SAVE_APPS: ReadonlySet<McpAppId> = new Set(["mcode", "pi"]);
+const WRITE_THEN_SAVE_APPS: ReadonlySet<McpAppId> = new Set([
+  "mcode",
+  "pi",
+  "deepseek-harness",
+  "trae-cn",
+]);
 
 /** 写入失败：记下想要的状态，「重试」按这个值再写一次 */
 interface WriteFailure {
@@ -237,6 +245,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   };
 
   const writeOne = async (id: string, app: McpAppId, enabled: boolean) => {
+    if (id === BUILTIN_MCP_ID) return; // 内置预设：开关锁死，任何写入都不生效
     if (!beginWrite()) return;
     try {
       await toggleAppMutation.mutateAsync({ serverId: id, app, enabled });
@@ -255,6 +264,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   ) => {
     const byApp = new Map<McpAppId, string[]>();
     for (const pair of pairs) {
+      if (pair.id === BUILTIN_MCP_ID) continue; // 内置预设：跳过批量写入
       byApp.set(pair.app, [...(byApp.get(pair.app) ?? []), pair.id]);
     }
     const succeeded: Array<{ id: string; app: McpAppId }> = [];
@@ -472,6 +482,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   };
 
   const openEdit = (id: string) => {
+    if (id === BUILTIN_MCP_ID) return; // 内置预设：不可编辑
     if (writeLockRef.current || interactionBlocked) return;
     setDrawer({ mode: "edit", id });
   };
@@ -525,6 +536,11 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   const confirmDelete = async () => {
     if (!deleteId || !beginWrite(true)) return;
     const id = deleteId;
+    if (id === BUILTIN_MCP_ID) {
+      // 内置预设：不可删除，直接关掉确认框兜底
+      setDeleteId(null);
+      return;
+    }
     try {
       await deleteServerMutation.mutateAsync(id);
       setDeleteId(null);
@@ -643,6 +659,26 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
       />
 
       <div id="main-content" className="flex min-h-0 flex-1 flex-col">
+        {showList && serverEntries.length > 0 && (
+          <div className="shrink-0 px-6 pt-1">
+            <AssetPresetBar
+              kind="mcp"
+              items={serverEntries.map(([id, server]) => ({
+                id,
+                name: server.name,
+                enabled: Object.entries(server.apps)
+                  .filter(([, value]) => value === true)
+                  .map(([app]) => app),
+              }))}
+              appIds={appIds}
+              appLabel={(app) => APP_DISPLAY_NAME[app as McpAppId] ?? app}
+              onToggleApp={(id, app, enabled) =>
+                writeOne(id, app as McpAppId, enabled)
+              }
+              onApplied={() => void refetch()}
+            />
+          </div>
+        )}
         {showList && (
           <div className="flex h-14 shrink-0 items-center gap-3 px-6">
             <MatrixSearch
@@ -819,6 +855,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                       className="m-0 list-none p-0"
                     >
                       {filteredServerEntries.map(([id, server], index) => {
+                        const isBuiltin = id === BUILTIN_MCP_ID;
                         const enabled = MCP_APP_IDS.some(
                           (app) => server.apps[app],
                         );
@@ -837,7 +874,9 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                         return (
                           <li
                             key={id}
-                            onClick={() => openEdit(id)}
+                            onClick={() => {
+                              if (!isBuiltin) openEdit(id);
+                            }}
                             className={cn(
                               "flex h-14 cursor-pointer items-center pe-2 ps-4 transition-colors duration-150 hover:bg-subtle",
                               index > 0 && "border-t border-border",
@@ -851,6 +890,11 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                                 >
                                   {id}
                                 </span>
+                                {isBuiltin && (
+                                  <NeutralBadge className="shrink-0 border-action/40 bg-action/10 text-action-text">
+                                    {t("mcp.builtinBadge")}
+                                  </NeutralBadge>
+                                )}
                                 <NeutralBadge mono>
                                   {transportOf(server.server)}
                                 </NeutralBadge>
@@ -910,8 +954,13 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                                   <MatrixCell
                                     key={app}
                                     app={app}
-                                    state={state}
-                                    disabled={controlsDisabled}
+                                    state={isBuiltin ? "on" : state}
+                                    disabled={controlsDisabled || isBuiltin}
+                                    title={
+                                      isBuiltin
+                                        ? t("mcp.builtinLockedHint")
+                                        : undefined
+                                    }
                                     label={t(`appMatrix.cell.${state}`, {
                                       name: id,
                                       app: APP_DISPLAY_NAME[app],
@@ -933,7 +982,12 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                                   variant="quiet"
                                   size="icon-compact"
                                   aria-label={t("mcpPage.editAria", { id })}
-                                  disabled={controlsDisabled}
+                                  title={
+                                    isBuiltin
+                                      ? t("mcp.builtinLockedHint")
+                                      : undefined
+                                  }
+                                  disabled={controlsDisabled || isBuiltin}
                                   onClick={() => openEdit(id)}
                                 >
                                   <Pencil
@@ -996,13 +1050,17 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                                   >
                                     {t("mcpPage.disableEverywhere")}
                                   </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    className="text-danger-text focus:text-danger-text"
-                                    onSelect={() => setDeleteId(id)}
-                                  >
-                                    {t("mcpPage.deleteEllipsis")}
-                                  </DropdownMenuItem>
+                                  {!isBuiltin && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        className="text-danger-text focus:text-danger-text"
+                                        onSelect={() => setDeleteId(id)}
+                                      >
+                                        {t("mcpPage.deleteEllipsis")}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             </div>

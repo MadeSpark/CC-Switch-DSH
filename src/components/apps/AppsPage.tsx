@@ -16,12 +16,18 @@ import {
 import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
 import type { ToolInstallationReport } from "@/lib/api/settings";
+import { extensionAppsApi } from "@/lib/api/extensionApps";
 import type { VisibleApps } from "@/types";
 import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
 import { useSettings } from "@/hooks/useSettings";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { dshDesktopApi, type DshChannel } from "@/lib/api/dsh";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { isUpdateAvailable } from "@/lib/version";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Switch } from "@/components/ui/switch";
 import { HelpTip } from "@/components/ui/help-tip";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -78,12 +84,20 @@ const SOURCE_LABEL: Record<string, string> = {
   pip: "pip",
 };
 
-type Row = { kind: "tool"; tool: ToolName } | { kind: "desktop" };
+type Row =
+  | { kind: "tool"; tool: ToolName }
+  | { kind: "desktop" }
+  | { kind: "extension"; app: AppId }
+  | { kind: "dsh" };
 
 const ROWS: Row[] = [
   { kind: "tool", tool: "claude" },
   { kind: "desktop" },
-  ...TOOL_NAMES.filter((tool) => tool !== "claude").map(
+  // Trae CN 由官方安装器安装/更新：这里只显示是否装好，不给安装/升级/卸载入口
+  { kind: "extension", app: "trae-cn" },
+  // DSH 桌面端提供官方渠道安装 / 更新，因此单列一行而不是走通用 CLI 安装
+  { kind: "dsh" },
+  ...TOOL_NAMES.filter((tool) => tool !== "claude" && tool !== "dsh").map(
     (tool): Row => ({ kind: "tool", tool }),
   ),
 ];
@@ -157,6 +171,11 @@ export function AppsPage() {
   const { data: desktopStatus } = useQuery({
     queryKey: ["claude-desktop-status"],
     queryFn: () => providersApi.getClaudeDesktopStatus(),
+    staleTime: 30_000,
+  });
+  const { data: traeCnStatus } = useQuery({
+    queryKey: ["trae-cn-desktop-status"],
+    queryFn: () => extensionAppsApi.getTraeCnStatus(),
     staleTime: 30_000,
   });
 
@@ -373,6 +392,32 @@ export function AppsPage() {
                     </span>
                   }
                   visibility={visibilitySwitch("claude-desktop")}
+                />
+              ) : row.kind === "dsh" ? (
+                <DshDesktopRow
+                  visibility={visibilitySwitch("deepseek-harness")}
+                />
+              ) : row.kind === "extension" ? (
+                <AppRow
+                  key={row.app}
+                  app={row.app}
+                  name={
+                    <span className="truncate">
+                      {APP_DISPLAY_NAME[row.app]}
+                    </span>
+                  }
+                  version={
+                    <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+                      {traeCnStatus?.installed
+                        ? (traeCnStatus.version ??
+                          t("appsPage.traeCnInstalled"))
+                        : t("appsPage.traeCnNotFound")}
+                      <HelpTip title={APP_DISPLAY_NAME[row.app]} align="end">
+                        {t("appsPage.traeCnHelpBody")}
+                      </HelpTip>
+                    </span>
+                  }
+                  visibility={visibilitySwitch(row.app)}
                 />
               ) : (
                 <ToolRow
@@ -790,5 +835,186 @@ function ToolRow({
       }
       footer={footer}
     />
+  );
+}
+
+/**
+ * DSH 桌面端专用行：只走 download.deepseek.com 的官方 feed 做安装 / 更新，
+ * 不经过通用 CLI 安装通道，也不提供 npm / GitHub 等其它来源。
+ */
+function DshDesktopRow({ visibility }: { visibility: React.ReactNode }) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState<null | "install" | "update" | "uninstall">(
+    null,
+  );
+  const [uninstallOpen, setUninstallOpen] = useState(false);
+  const { data: status, isLoading } = useQuery({
+    queryKey: ["dsh-desktop-status"],
+    queryFn: () => dshDesktopApi.status(),
+    staleTime: 60_000,
+  });
+
+  const refreshStatus = () =>
+    queryClient.invalidateQueries({ queryKey: ["dsh-desktop-status"] });
+
+  const runInstall = async (channel?: DshChannel) => {
+    const isUpdate = status?.installed === true;
+    setBusy(isUpdate ? "update" : "install");
+    try {
+      const fallback = (status?.channel as DshChannel | undefined) ?? "stable";
+      await dshDesktopApi.install(channel ?? fallback);
+      await refreshStatus();
+      toast.success(
+        isUpdate
+          ? t("appsPage.dshUpdatedToast")
+          : t("appsPage.dshInstalledToast"),
+      );
+    } catch (error) {
+      toast.error(extractErrorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runUninstall = async () => {
+    setBusy("uninstall");
+    try {
+      await dshDesktopApi.uninstall();
+      await refreshStatus();
+      toast.success(t("appsPage.dshUninstalledToast"));
+      setUninstallOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const supported = status?.supported !== false;
+  const channel = (status?.channel as DshChannel | undefined) ?? "stable";
+  const channelLabel =
+    channel === "nightly"
+      ? t("appsPage.dshChannelNightly")
+      : t("appsPage.dshChannelStable");
+  const isBusy = busy !== null || isLoading;
+
+  return (
+    <>
+      <AppRow
+        app="deepseek-harness"
+        name={
+          <span className="truncate">
+            {APP_DISPLAY_NAME["deepseek-harness"]}
+          </span>
+        }
+        meta={
+          <span className="text-caption text-fg-3">
+            {t("appsPage.dshOfficialChannel", { channel: channelLabel })}
+          </span>
+        }
+        version={
+          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+            {isLoading
+              ? t("common.loading")
+              : status?.installed
+                ? (status.version ?? t("appsPage.dshInstalled"))
+                : t("appsPage.dshNotInstalled")}
+            <HelpTip title={APP_DISPLAY_NAME["deepseek-harness"]} align="end">
+              {t("appsPage.dshHelpBody")}
+            </HelpTip>
+          </span>
+        }
+        action={
+          !supported ? (
+            <span className="text-caption text-fg-3">
+              {t("appsPage.dshUnsupportedPlatform")}
+            </span>
+          ) : !status?.installed ? (
+            <Button
+              variant="neutral"
+              size="compact"
+              disabled={isBusy}
+              aria-busy={busy === "install"}
+              onClick={() => void runInstall(channel)}
+            >
+              {busy === "install" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {t("settings.toolInstall")}
+            </Button>
+          ) : status.updateAvailable ? (
+            <Button
+              variant="solid"
+              size="compact"
+              disabled={isBusy}
+              aria-busy={busy === "update"}
+              onClick={() => void runInstall(channel)}
+            >
+              {busy === "update" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+              )}
+              {t("settings.toolUpdate")}
+            </Button>
+          ) : null
+        }
+        visibility={visibility}
+        menu={
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="quiet"
+                size="icon"
+                disabled={isBusy || !supported}
+                aria-label={t("appsPage.dshMoreActions")}
+              >
+                {busy === "uninstall" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[200px]">
+              <DropdownMenuItem
+                disabled={isBusy}
+                onSelect={() => void runInstall("stable")}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {t("appsPage.dshUseStable")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={isBusy}
+                onSelect={() => void runInstall("nightly")}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {t("appsPage.dshUseNightly")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={isBusy || !status?.installed}
+                onSelect={() => setUninstallOpen(true)}
+                className="text-danger-text focus:text-danger-text"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t("settings.toolUninstall")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+      <ConfirmDialog
+        isOpen={uninstallOpen}
+        title={t("appsPage.dshUninstallTitle")}
+        message={t("appsPage.dshUninstallBody")}
+        confirmText={t("settings.toolUninstall")}
+        pending={busy === "uninstall"}
+        onConfirm={() => void runUninstall()}
+        onCancel={() => setUninstallOpen(false)}
+      />
+    </>
   );
 }

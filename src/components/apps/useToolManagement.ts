@@ -47,6 +47,7 @@ export const TOOL_NAMES = [
   "openclaw",
   "hermes",
   "pi",
+  "dsh",
   "mcode",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -182,6 +183,7 @@ export const TOOL_DISPLAY_NAMES: Record<ToolName, string> = {
   openclaw: "OpenClaw",
   hermes: "Hermes",
   pi: "Pi",
+  dsh: "DeepSeek Harness",
   mcode: "MiniMax Code",
 };
 
@@ -200,6 +202,7 @@ export const TOOL_APP_IDS: Record<ToolName, AppId> = {
   openclaw: "openclaw",
   hermes: "hermes",
   pi: "pi",
+  dsh: "deepseek-harness",
   mcode: "mcode",
 };
 
@@ -343,6 +346,8 @@ export function useToolManagement() {
   const updatableToolNames = useMemo(
     () =>
       TOOL_NAMES.filter((toolName) => {
+        // DSH 桌面端由官方渠道专用行负责安装 / 更新，不进入通用的「升级全部」流程
+        if (toolName === "dsh") return false;
         const tool = toolVersionByName.get(toolName);
         return (
           !busyTools.has(toolName) &&

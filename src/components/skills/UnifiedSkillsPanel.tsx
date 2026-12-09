@@ -65,6 +65,7 @@ import {
 } from "@/components/mcp/AppMatrix";
 import { V7ConfirmDialog } from "@/components/mcp/formBits";
 import { useVisibleAppIds } from "@/components/mcp/useVisibleAppIds";
+import { AssetPresetBar } from "@/components/presets/AssetPresetBar";
 import { SkillsPage, useSkillRepoActions } from "./SkillsPage";
 import { RepoManagerPanel } from "./RepoManagerPanel";
 import { SkillImportDialog } from "./SkillImportDialog";
@@ -1444,6 +1445,28 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       {header}
       <div id="main-content" className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 px-6 pt-1">{viewTabs}</div>
+        {view === "installed" && loadOk && nInstalled > 0 && (
+          <div className="shrink-0 px-6 pb-1">
+            <AssetPresetBar
+              kind="skill"
+              items={(skills ?? []).map((skill) => ({
+                id: skill.id,
+                name: skill.name,
+                enabled: Object.entries(skill.apps)
+                  .filter(([, value]) => value === true)
+                  .map(([app]) => app),
+              }))}
+              appIds={appIds}
+              appLabel={(app) =>
+                APP_DISPLAY_NAME[app as keyof typeof APP_DISPLAY_NAME] ?? app
+              }
+              onToggleApp={(id, app, enabled) =>
+                writeOne(id, app as AppId, enabled)
+              }
+              onApplied={() => void refetch()}
+            />
+          </div>
+        )}
         {/* 两段打开过就一直挂着，切回来不重新加载；不在看的那段只是隐藏 */}
         {discoverMounted && (
           <div

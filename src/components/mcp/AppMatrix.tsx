@@ -97,6 +97,8 @@ interface MatrixCellProps {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  /** 原生 title 提示（如内置预设锁定说明），悬停时显示 */
+  title?: string;
 }
 
 /**
@@ -109,6 +111,7 @@ export function MatrixCell({
   label,
   onClick,
   disabled,
+  title,
 }: MatrixCellProps) {
   const tracking = useColumnTracking(app);
   return (
@@ -118,6 +121,7 @@ export function MatrixCell({
           type="button"
           aria-pressed={state === "on"}
           aria-label={label}
+          title={title}
           disabled={disabled}
           data-state={state}
           onClick={(event) => {

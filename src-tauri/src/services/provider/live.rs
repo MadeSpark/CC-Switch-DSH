@@ -305,7 +305,8 @@ fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet:
         | AppType::Pi
         | AppType::Mcode
         | AppType::ClaudeDesktop
-        | AppType::DeepSeekHarness => false,
+        | AppType::DeepSeekHarness
+        | AppType::TraeCn => false,
     }
 }
 
@@ -382,7 +383,8 @@ pub(crate) fn remove_common_config_from_settings(
         | AppType::Pi
         | AppType::Mcode
         | AppType::ClaudeDesktop
-        | AppType::DeepSeekHarness => Ok(settings.clone()),
+        | AppType::DeepSeekHarness
+        | AppType::TraeCn => Ok(settings.clone()),
     }
 }
 
@@ -713,6 +715,11 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
                 "Pi providers use the Pi provider service".to_string(),
             ));
         }
+        AppType::TraeCn => {
+            return Err(AppError::InvalidInput(
+                "Trae CN providers use the Trae CN provider service".to_string(),
+            ));
+        }
     }
     Ok(())
 }
@@ -845,7 +852,7 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
     for app_type in AppType::all() {
         if matches!(
             app_type,
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode
         ) {
             continue;
         }
@@ -1009,6 +1016,9 @@ pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
             "DeepSeek Harness settings are read through its dedicated configuration module"
                 .to_string(),
         )),
+        AppType::TraeCn => Err(AppError::InvalidInput(
+            "Trae CN settings are read through its dedicated configuration module".to_string(),
+        )),
     }
 }
 
@@ -1122,6 +1132,7 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         | AppType::Hermes
         | AppType::Pi
         | AppType::DeepSeekHarness
+        | AppType::TraeCn
         | AppType::Mcode => {
             unreachable!("unsupported apps are handled by early return")
         }

@@ -20,13 +20,105 @@ pub struct McpAppSyncOutcome {
 }
 
 impl McpService {
+    /// 内置「预设 MCP」的固定 id。
+    ///
+    /// 该条目由 CC Switch 在每次启动时自动补齐，指向当前可执行文件的 `--mcp-control` 模式；
+    /// agent 通过它管理其余所有 MCP 服务器，而它自身不可被编辑或删除。
+    pub const BUILTIN_MCP_ID: &'static str = "ccs-mcp-manager";
+
+    /// 判断某个 id 是否指向内置预设 MCP
+    pub fn is_builtin_id(id: &str) -> bool {
+        id == Self::BUILTIN_MCP_ID
+    }
+
+    /// 内置预设 MCP 的 stdio 连接定义：拉起当前可执行文件并进入 `--mcp-control` 模式。
+    ///
+    /// 每次启动都重新指向当前 exe，用户移动安装目录后也能自动纠正。
+    pub fn builtin_server_spec() -> serde_json::Value {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "cc-switch.exe".to_string());
+        serde_json::json!({
+            "type": "stdio",
+            "command": exe,
+            "args": ["--mcp-control"],
+            "env": {}
+        })
+    }
+
+    /// 构造内置预设 MCP 的完整记录。
+    ///
+    /// 所有应用默认开启，未安装的应用由各适配器自身的「目录不存在就跳过」逻辑忽略，
+    /// 因此不会凭空创建不属于该用户的配置文件。
+    pub fn builtin_server() -> McpServer {
+        McpServer {
+            id: Self::BUILTIN_MCP_ID.to_string(),
+            name: "CC Switch MCP 管理".to_string(),
+            server: Self::builtin_server_spec(),
+            apps: crate::app_config::McpApps {
+                mcode: true,
+                claude: true,
+                codex: true,
+                gemini: true,
+                grokbuild: true,
+                opencode: true,
+                hermes: true,
+                pi: true,
+                deepseek_harness: true,
+                trae_cn: true,
+            },
+            description: Some(
+                "内置预设 MCP：Agent 可通过 ccs_mcp_* 工具管理 CC Switch 的其它 MCP 服务器（预设自身除外），并通过 ccs_skill_* 工具管理技能库（安装、卸载、按应用启停部署、同步、检查更新、发现与搜索、导入未管理技能）。"
+                    .to_string(),
+            ),
+            homepage: None,
+            docs: None,
+            tags: vec!["预设".to_string(), "内置".to_string()],
+        }
+    }
+
+    /// 启动时确保内置预设 MCP 存在，并指向当前安装位置。
+    ///
+    /// 返回 `true` 表示记录有变化（已重新投影到各应用）。
+    pub fn ensure_builtin_server(state: &AppState) -> Result<bool, AppError> {
+        let desired = Self::builtin_server();
+        let existing = state
+            .db
+            .get_all_mcp_servers()?
+            .get(Self::BUILTIN_MCP_ID)
+            .cloned();
+
+        if let Some(existing) = &existing {
+            if existing.server == desired.server
+                && existing.name == desired.name
+                && existing.apps == desired.apps
+                && existing.description == desired.description
+            {
+                return Ok(false);
+            }
+        }
+
+        Self::upsert_server_inner(state, desired)?;
+        Ok(true)
+    }
+
     /// 获取所有 MCP 服务器（统一结构）
     pub fn get_all_servers(state: &AppState) -> Result<IndexMap<String, McpServer>, AppError> {
         state.db.get_all_mcp_servers()
     }
 
-    /// 添加或更新 MCP 服务器
+    /// 添加或更新 MCP 服务器（内置预设 MCP 受保护，不能由此修改）
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
+        if Self::is_builtin_id(&server.id) {
+            return Err(AppError::McpValidation(
+                "预设 MCP 由 CC Switch 内置，不能修改".into(),
+            ));
+        }
+        Self::upsert_server_inner(state, server)
+    }
+
+    /// 添加或更新的实际实现（内部使用，绕过预设保护以便启动时自动补齐）
+    fn upsert_server_inner(state: &AppState, server: McpServer) -> Result<(), AppError> {
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
         let prev_apps = state
             .db
@@ -35,7 +127,9 @@ impl McpService {
             .map(|s| s.apps.clone())
             .unwrap_or_default();
 
-        // MCode / Pi 的文件和数据库一起提交：任一步失败都恢复原样
+        // MCode / Pi / DSH / Trae CN 的 live 文件与数据库一起提交：任一步失败都恢复原样。
+        // 由内向外包裹：最内层写数据库，外层逐个写各自的 live 配置；某一环失败时
+        // 已经写过的 live 文件由各自的 write_and_commit 回滚。
         let save_with_pi = || {
             if server.apps.pi || prev_apps.pi {
                 mcp::pi::sync_and_commit(
@@ -47,14 +141,36 @@ impl McpService {
                 state.db.save_mcp_server(&server)
             }
         };
-        if server.apps.mcode || prev_apps.mcode {
-            mcp::mcode::sync_and_commit(
+        let save_with_mcode = || {
+            if server.apps.mcode || prev_apps.mcode {
+                mcp::mcode::sync_and_commit(
+                    &server.id,
+                    server.apps.mcode.then_some(&server.server),
+                    save_with_pi,
+                )
+            } else {
+                save_with_pi()
+            }
+        };
+        let save_with_dsh = || {
+            if server.apps.deepseek_harness || prev_apps.deepseek_harness {
+                mcp::dsh::sync_and_commit(
+                    &server.id,
+                    server.apps.deepseek_harness.then_some(&server.server),
+                    save_with_mcode,
+                )
+            } else {
+                save_with_mcode()
+            }
+        };
+        if server.apps.trae_cn || prev_apps.trae_cn {
+            mcp::trae_cn::sync_and_commit(
                 &server.id,
-                server.apps.mcode.then_some(&server.server),
-                save_with_pi,
+                server.apps.trae_cn.then_some(&server.server),
+                save_with_dsh,
             )?;
         } else {
-            save_with_pi()?;
+            save_with_dsh()?;
         }
 
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
@@ -85,6 +201,11 @@ impl McpService {
 
     /// 删除 MCP 服务器
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
+        if Self::is_builtin_id(id) {
+            return Err(AppError::McpValidation(
+                "预设 MCP 由 CC Switch 内置，不能删除".into(),
+            ));
+        }
         let server = state.db.get_all_mcp_servers()?.shift_remove(id);
 
         if let Some(server) = server {
@@ -97,10 +218,24 @@ impl McpService {
                     state.db.delete_mcp_server(id)
                 }
             };
-            if server.apps.mcode {
-                mcp::mcode::sync_and_commit(id, None, delete_with_pi)?;
+            let delete_with_mcode = || {
+                if server.apps.mcode {
+                    mcp::mcode::sync_and_commit(id, None, delete_with_pi)
+                } else {
+                    delete_with_pi()
+                }
+            };
+            let delete_with_dsh = || {
+                if server.apps.deepseek_harness {
+                    mcp::dsh::sync_and_commit(id, None, delete_with_mcode)
+                } else {
+                    delete_with_mcode()
+                }
+            };
+            if server.apps.trae_cn {
+                mcp::trae_cn::sync_and_commit(id, None, delete_with_dsh)?;
             } else {
-                delete_with_pi()?;
+                delete_with_dsh()?;
             }
             if !server.apps.pi {
                 // 取消勾选只在 Pi 里禁用、条目还留着：服务器删了就一并清掉（尽力而为）
@@ -124,7 +259,14 @@ impl McpService {
         app: AppType,
         enabled: bool,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::Mcode | AppType::Pi) {
+        if Self::is_builtin_id(server_id) {
+            // 预设 MCP 对所有应用恒为开启：静默忽略关闭请求，避免前端拿到无谓的错误。
+            return Ok(());
+        }
+        if matches!(
+            app,
+            AppType::Mcode | AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn
+        ) {
             if let Some(server) = state.db.get_all_mcp_servers()?.get(server_id) {
                 let spec = enabled.then_some(&server.server);
                 let commit = || {
@@ -132,15 +274,17 @@ impl McpService {
                         .db
                         .update_mcp_server_app_enabled(server_id, &app, enabled)
                 };
-                if app == AppType::Mcode {
-                    mcp::mcode::sync_and_commit(server_id, spec, commit)?;
-                } else {
-                    mcp::pi::sync_and_commit(
+                match app {
+                    AppType::Mcode => mcp::mcode::sync_and_commit(server_id, spec, commit)?,
+                    AppType::Pi => mcp::pi::sync_and_commit(
                         server_id,
                         mcp::pi::PiChange::from_enabled(spec),
                         commit,
-                    )?;
-                }
+                    )?,
+                    AppType::DeepSeekHarness => mcp::dsh::sync_and_commit(server_id, spec, commit)?,
+                    AppType::TraeCn => mcp::trae_cn::sync_and_commit(server_id, spec, commit)?,
+                    _ => unreachable!("guard above limits the app types"),
+                };
             }
             return Ok(());
         }
@@ -162,7 +306,10 @@ impl McpService {
     /// 将 MCP 服务器同步到所有启用的应用
     fn sync_server_to_apps(_state: &AppState, server: &McpServer) -> Result<(), AppError> {
         for app in server.apps.enabled_apps() {
-            if matches!(app, AppType::Mcode | AppType::Pi) {
+            if matches!(
+                app,
+                AppType::Mcode | AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn
+            ) {
                 continue; // Already written before saving the managed state.
             }
             Self::sync_server_to_app_no_config(server, &app)?;
@@ -219,7 +366,9 @@ impl McpService {
             }
             AppType::Mcode => mcp::mcode::sync(&server.id, Some(&server.server))?,
             AppType::Pi => mcp::pi::sync(&server.id, Some(&server.server))?,
-            AppType::DeepSeekHarness => {}
+            // DSH 写 cordis.patch.yml 的 mcp-manager 条目，Trae CN 写 User/mcp.json。
+            AppType::DeepSeekHarness => mcp::dsh::sync(&server.id, Some(&server.server))?,
+            AppType::TraeCn => mcp::trae_cn::sync(&server.id, Some(&server.server))?,
         }
         Ok(())
     }
@@ -232,7 +381,10 @@ impl McpService {
     ) -> Result<(), AppError> {
         // 从所有曾启用的应用中移除
         for app in server.apps.enabled_apps() {
-            if matches!(app, AppType::Mcode | AppType::Pi) {
+            if matches!(
+                app,
+                AppType::Mcode | AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn
+            ) {
                 continue; // Already removed before deleting the managed record.
             }
             Self::remove_server_from_app(state, id, &app)?;
@@ -261,7 +413,11 @@ impl McpService {
             }
             AppType::Mcode => mcp::mcode::sync(id, None)?,
             AppType::Pi => mcp::pi::sync(id, None)?,
-            AppType::DeepSeekHarness => {}
+            // 保存/删除路径上的 DSH / Trae CN 已随数据库一起提交
+            // （见 upsert_server / delete_server）；这里是「手动同步到单应用」
+            // 的投影入口，仍然真实改写 live 文件。
+            AppType::DeepSeekHarness => mcp::dsh::sync(id, None)?,
+            AppType::TraeCn => mcp::trae_cn::sync(id, None)?,
         }
         Ok(())
     }
@@ -367,7 +523,10 @@ impl McpService {
         for server in servers.values() {
             let result = if server.apps.is_enabled_for(app) {
                 Self::sync_server_to_app(state, server, app)
-            } else if !matches!(app, AppType::Mcode | AppType::Pi) {
+            } else if !matches!(
+                app,
+                AppType::Mcode | AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn
+            ) {
                 Self::remove_server_from_app(state, &server.id, app)
             } else {
                 // MCode / Pi's false flag also covers pre-existing, unmanaged servers.
@@ -671,7 +830,7 @@ impl McpService {
         let mut total = 0;
         let mut failures: Vec<String> = Vec::new();
 
-        let results: [(&str, Result<usize, AppError>); 8] = [
+        let results: [(&str, Result<usize, AppError>); 10] = [
             ("claude", Self::import_from_claude(state)),
             ("codex", Self::import_from_codex(state)),
             ("gemini", Self::import_from_gemini(state)),
@@ -680,6 +839,8 @@ impl McpService {
             ("hermes", Self::import_from_hermes(state)),
             ("mcode", mcp::mcode::import(state)),
             ("pi", mcp::pi::import(state)),
+            ("dsh", mcp::dsh::import(state)),
+            ("trae-cn", mcp::trae_cn::import(state)),
         ];
         for (app, result) in results {
             match result {

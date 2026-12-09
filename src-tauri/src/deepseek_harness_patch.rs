@@ -604,6 +604,11 @@ fn yaml_scalar(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => number.to_string(),
         Value::String(text) => yaml_string(text),
+        // Empty collections must stay collections. Quoting them ({"{}" / "[]"}) turns them
+        // into strings, which the Harness rejects wherever a schema expects a mapping or a
+        // sequence - e.g. mcp-manager's `servers.*.env` / `servers.*.args`.
+        Value::Object(map) if map.is_empty() => "{}".to_string(),
+        Value::Array(items) if items.is_empty() => "[]".to_string(),
         _ => double_quoted(&value.to_string()),
     }
 }
@@ -770,6 +775,38 @@ mod tests {
             json!("https://api.deepseek.com")
         );
         assert!(entries.contains_key("llm-pi-ai"));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn writes_empty_collections_as_flow_containers() {
+        let path = std::env::temp_dir().join("ccs-dsh-patch-empty-collections.yml");
+        fs::write(&path, SAMPLE).unwrap();
+        write_entry_config(
+            &path,
+            "mcp-manager",
+            "@deepseek-ai/dsh-mcp-manager",
+            &json!({
+                "servers": {
+                    "probe": {
+                        "transport": "stdio",
+                        "command": "probe.exe",
+                        "args": [],
+                        "env": {}
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("args: []"), "{updated}");
+        assert!(updated.contains("env: {}"), "{updated}");
+        assert!(!updated.contains("'{}'"), "{updated}");
+        assert!(!updated.contains("\"[]\""), "{updated}");
+        let entries = read_entries(&path).unwrap();
+        let probe = &entries["mcp-manager"]["servers"]["probe"];
+        assert_eq!(probe["args"], json!([]));
+        assert_eq!(probe["env"], json!({}));
         let _ = fs::remove_file(&path);
     }
 

@@ -7057,7 +7057,9 @@ impl ProviderService {
             AppType::OpenCode => Self::extract_opencode_common_config(&provider.settings_config),
             AppType::OpenClaw => Self::extract_openclaw_common_config(&provider.settings_config),
             AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => Ok(String::new()),
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {
+                Ok(String::new())
+            }
         }
     }
 
@@ -7075,7 +7077,9 @@ impl ProviderService {
             AppType::OpenCode => Self::extract_opencode_common_config(settings_config),
             AppType::OpenClaw => Self::extract_openclaw_common_config(settings_config),
             AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
-            AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => Ok(String::new()),
+            AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {
+                Ok(String::new())
+            }
         }
     }
 
@@ -7893,6 +7897,9 @@ impl ProviderService {
             AppType::Pi => {
                 crate::pi_config::validate_provider_node(&provider.id, &provider.settings_config)?;
             }
+            AppType::TraeCn => {
+                crate::services::trae_cn::validate_settings(&provider.settings_config)?;
+            }
         }
 
         // Validate and clean UsageScript configuration (common for all app types)
@@ -8109,6 +8116,29 @@ impl ProviderService {
                 let base_url = provider
                     .settings_config
                     .get("baseUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                Ok((api_key, base_url))
+            }
+            AppType::TraeCn => {
+                let api_key = provider
+                    .settings_config
+                    .get("apiKey")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "provider.trae_cn.api_key.missing",
+                            "缺少 API Key",
+                            "API key is missing",
+                        )
+                    })?
+                    .to_string();
+
+                let base_url = provider
+                    .settings_config
+                    .get("baseURL")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();

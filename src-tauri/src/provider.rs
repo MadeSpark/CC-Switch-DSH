@@ -239,6 +239,11 @@ impl Provider {
                 },
                 str_at(settings.get("apiKey")),
             ),
+            // Trae CN keeps its provider credentials at the top level as `baseURL` / `apiKey`.
+            AppType::TraeCn => (
+                str_at(settings.get("baseURL")),
+                str_at(settings.get("apiKey")),
+            ),
             // OpenCode (OMO) nests credentials under `options` (the SDK options object).
             AppType::OpenCode | AppType::Mcode => {
                 let options = settings.get("options");

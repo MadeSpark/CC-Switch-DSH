@@ -256,6 +256,8 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                             hermes: false,
                             mcode: false,
                             pi: false,
+                            deepseek_harness: false,
+                            trae_cn: false,
                         },
                         description: None,
                         homepage: None,

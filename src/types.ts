@@ -258,7 +258,7 @@ export interface ClaudeStackModel {
 export type SkillSyncMethod = "auto" | "symlink" | "copy";
 
 // Skill 存储位置
-export type SkillStorageLocation = "cc_switch" | "unified";
+export type SkillStorageLocation = "cc_switch" | "unified" | "skills_manager";
 
 // Claude API 格式类型
 // - "anthropic": 原生 Anthropic Messages API 格式，直接透传
@@ -785,6 +785,8 @@ export interface McpApps {
   openclaw: boolean;
   hermes: boolean;
   pi?: boolean;
+  "deepseek-harness"?: boolean;
+  "trae-cn"?: boolean;
 }
 
 // MCP 服务器条目（v3.7.0 统一结构）
@@ -802,6 +804,9 @@ export interface McpServer {
   source?: string;
   [key: string]: any;
 }
+
+// CC Switch 内置预设 MCP 的固定 id：永远存在、不可编辑、不可删除
+export const BUILTIN_MCP_ID = "ccs-mcp-manager";
 
 // MCP 服务器映射（id -> McpServer）
 export type McpServersMap = Record<string, McpServer>;

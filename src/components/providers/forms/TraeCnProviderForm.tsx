@@ -383,7 +383,8 @@ export function TraeCnProviderForm({
           const trimmed = value.trim();
           if (!trimmed || seen.has(trimmed)) continue;
           seen.add(trimmed);
-          next.push({ ...emptyModel(), id: trimmed });
+          // 拉回来的模型没有显示名，默认就用模型 ID 顶上，别给用户留一片空白。
+          next.push({ ...emptyModel(), id: trimmed, name: trimmed });
         }
         return next.length > 0 ? next : [emptyModel()];
       });
@@ -601,7 +602,7 @@ export function TraeCnProviderForm({
               </div>
               <p className="text-xs leading-relaxed text-fg-2">
                 {t("traeCn.form.modelListHint", {
-                  defaultValue: "保存后会自动同步到 Trae，失败时页面上会出现「重新同步」。",
+                  defaultValue: "保存后会自动同步到 Trae，失败时会自动重试。",
                 })}
               </p>
             </div>
@@ -686,8 +687,11 @@ export function TraeCnProviderForm({
                     inputMode="numeric"
                     value={row.contextWindow ?? ""}
                     placeholder="131072"
+                    title={t("traeCn.form.contextWindow", {
+                      defaultValue: "最大上下文（留空＝Trae 默认）",
+                    })}
                     aria-label={t("traeCn.form.columnContext", {
-                      defaultValue: "最大上下文",
+                      defaultValue: "最大上下文（留空＝Trae 默认）",
                     })}
                     onChange={(event) =>
                       updateRow(row.rowKey, {

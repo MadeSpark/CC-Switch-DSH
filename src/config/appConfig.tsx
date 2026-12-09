@@ -46,11 +46,11 @@ export const DEFAULT_VISIBLE_APPS: VisibleApps = {
   mcode: true,
 };
 
-/** App IDs shown in Skills panels. */
-export type SkillsAppId = Exclude<
-  AppId,
-  "claude-desktop" | "openclaw" | "deepseek-harness" | "trae-cn"
->;
+/**
+ * App IDs shown in Skills panels. Claude Desktop 和 OpenClaw 没有独立的技能目录；
+ * DeepSeek Harness 读 `~/.dsh/skills`，Trae CN 读 `~/.trae-cn/skills`，两者都由这里分配。
+ */
+export type SkillsAppId = Exclude<AppId, "claude-desktop" | "openclaw">;
 export const SKILLS_APP_IDS: SkillsAppId[] = [
   "claude",
   "codex",
@@ -60,6 +60,8 @@ export const SKILLS_APP_IDS: SkillsAppId[] = [
   "hermes",
   "pi",
   "mcode",
+  "deepseek-harness",
+  "trae-cn",
 ];
 
 export type ProxyAppId = Extract<
@@ -139,11 +141,11 @@ export function usesEditorView(appId: AppId): boolean {
   return EDITOR_VIEW_APP_IDS.includes(appId);
 }
 
-/** Claude Desktop、OpenClaw 不由 CC Switch 管理 MCP；Pi 1.0 起内置 MCP（`~/.pi/agent/mcp.json`） */
-export type McpAppId = Exclude<
-  AppId,
-  "claude-desktop" | "openclaw" | "deepseek-harness" | "trae-cn"
->;
+/**
+ * Claude Desktop、OpenClaw 不由 CC Switch 管理 MCP；Pi 1.0 起内置 MCP（`~/.pi/agent/mcp.json`）。
+ * DeepSeek Harness 写 `cordis.patch.yml` 的 `mcp-manager`，Trae CN 写 `mcp.json`。
+ */
+export type McpAppId = Exclude<AppId, "claude-desktop" | "openclaw">;
 export const MCP_APP_IDS: McpAppId[] = [
   "claude",
   "codex",
@@ -153,6 +155,8 @@ export const MCP_APP_IDS: McpAppId[] = [
   "hermes",
   "pi",
   "mcode",
+  "deepseek-harness",
+  "trae-cn",
 ];
 
 export function isMcpAppId(appId: string): appId is McpAppId {

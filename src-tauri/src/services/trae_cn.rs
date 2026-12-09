@@ -7,7 +7,7 @@
 //! 1. 用 Trae 自己的登录态（`storage.json` 里 `iCubeAuthInfo://icube.cloudide`
 //!    的密文，按 Trae 的 byteCrypto 格式解密）拿真实 token；
 //! 2. 调官方接口增删改自定义模型；
-//! 3. 读本地缓存的 `custom_model_id` 做二次对账（新增接口不回 id）。
+//! 3. 读本地缓存的 `custom_model_id` 做二次对账（新增接口通常不回 id）。
 //!
 //! 供应商复用 `providers` 表，`app_type = "trae-cn"`；模式等 UI 状态放在
 //! `settings` KV 表。
@@ -44,9 +44,14 @@ const SETTING_ACTIVE_PROVIDER: &str = "trae_cn_active_provider";
 const SETTING_APPLIED: &str = "trae_cn_applied";
 const SETTING_LAST_APPLIED_AT: &str = "trae_cn_last_applied_at";
 
-pub const MODE_DIRECT: &str = "direct";
+/// 路由模式：所有模型都走 `/trae-cn/route/v1/chat/completions`。
 pub const MODE_ROUTE: &str = "route";
+/// 聚合模式：一条模型一条 `/trae-cn/agg/:key/v1/chat/completions`。
 pub const MODE_AGGREGATE: &str = "aggregate";
+
+/// 历史遗留的直连模式取值。直连会把明文 API Key 写进 Trae 云端且统计不到
+/// token 用量，已下线；老设置读到时统一归一到路由模式。
+const LEGACY_MODE_DIRECT: &str = "direct";
 
 /// 把外部传入的格式（含历史别名）归一到三种协议之一；空值视为 OpenAI。
 pub fn normalize_api_format(value: &str) -> String {
@@ -369,6 +374,37 @@ fn trae_user_data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Trae CN 的 `User` 数据目录（目录尚未创建时返回平台默认路径）。
+///
+/// 与 [`trae_user_data_dirs`] 的区别：这里会在都不存在时给出平台惯用路径，
+/// 供「配置目录 / 打开文件夹」这类只读入口使用。
+pub fn user_data_dir() -> PathBuf {
+    if let Some(existing) = trae_user_data_dirs().into_iter().find(|dir| dir.is_dir()) {
+        return existing;
+    }
+    if cfg!(target_os = "windows") {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return Path::new(&appdata).join("Trae CN").join("User");
+        }
+    }
+    if cfg!(target_os = "macos") {
+        if let Ok(home) = std::env::var("HOME") {
+            return Path::new(&home)
+                .join("Library")
+                .join("Application Support")
+                .join("Trae CN")
+                .join("User");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        return Path::new(&home)
+            .join(".config")
+            .join("Trae CN")
+            .join("User");
+    }
+    PathBuf::from(".").join("Trae CN").join("User")
+}
+
 fn trae_storage_json() -> Option<PathBuf> {
     trae_user_data_dirs()
         .into_iter()
@@ -626,6 +662,25 @@ fn provider_from_settings(id: &str, name: &str, settings: &Value) -> Option<Trae
     })
 }
 
+/// 通用供应商写入路径（ProviderService）也会经过 Trae CN 的 settings_config，
+/// 这里只做最小校验：至少要有合法 baseURL，字段名与 provider_to_settings 保持一致。
+pub fn validate_settings(settings: &Value) -> Result<(), AppError> {
+    let base_url = settings
+        .get("baseURL")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if base_url.is_empty() {
+        return Err(AppError::localized(
+            "provider.trae_cn.base_url.missing",
+            "Trae CN 配置缺少 baseURL",
+            "Trae CN configuration is missing baseURL",
+        ));
+    }
+    normalize_base_url(&base_url).map(|_| ())
+}
+
 pub fn list_providers(db: &Database) -> Result<Vec<TraeProvider>, AppError> {
     let providers = db.get_all_providers(APP_TYPE)?;
     Ok(providers
@@ -697,9 +752,11 @@ pub fn delete_provider(db: &Database, id: &str) -> Result<bool, AppError> {
 
 fn normalize_mode(mode: &str) -> Result<String, AppError> {
     match mode.trim() {
-        MODE_DIRECT => Ok(MODE_DIRECT.to_string()),
         MODE_ROUTE => Ok(MODE_ROUTE.to_string()),
         MODE_AGGREGATE => Ok(MODE_AGGREGATE.to_string()),
+        // 直连已下线（明文 Key 写进 Trae 云端必 401，且统计不到用量）：
+        // 老设置 / 老前端传 "direct" 时静默迁移到路由模式。
+        LEGACY_MODE_DIRECT => Ok(MODE_ROUTE.to_string()),
         other => Err(AppError::InvalidInput(format!("未知模式: {other}"))),
     }
 }
@@ -707,8 +764,8 @@ fn normalize_mode(mode: &str) -> Result<String, AppError> {
 pub fn get_mode(db: &Database) -> Result<String, AppError> {
     let mode = db
         .get_setting(SETTING_MODE)?
-        .unwrap_or_else(|| MODE_DIRECT.to_string());
-    Ok(normalize_mode(&mode).unwrap_or_else(|_| MODE_DIRECT.to_string()))
+        .unwrap_or_else(|| MODE_ROUTE.to_string());
+    Ok(normalize_mode(&mode).unwrap_or_else(|_| MODE_ROUTE.to_string()))
 }
 
 pub fn get_active_provider(db: &Database) -> Result<Option<String>, AppError> {
@@ -1132,7 +1189,9 @@ fn signature(
     format!("{:016x}", fnv1a64(text.as_bytes()))
 }
 
-/// 直连模式下 Trae 直接请求供应商地址：按 API 格式补齐协议路径。
+/// 历史直连模式用过的上游地址拼接（按 API 格式补齐协议路径）。直连已下线，
+/// 目前只剩单测引用，留作切换到直连方案时的参照实现。
+#[allow(dead_code)]
 fn upstream_endpoint(base_url: &str, api_format: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
     if api_format == API_FORMAT_OPENAI {
@@ -1186,17 +1245,14 @@ fn build_desired(
         let provider_format = normalize_api_format(&provider.api_format);
         // 本机代理对外只实现 OpenAI Chat Completions：路由 / 聚合模式下
         // Trae 侧固定按 OpenAI 写，避免它去请求不存在的 /v1/messages。
-        if mode != MODE_DIRECT && provider_format != API_FORMAT_OPENAI {
+        if provider_format != API_FORMAT_OPENAI {
             return Err(AppError::InvalidInput(format!(
-                "路由 / 聚合模式只支持 OpenAI Chat Completions 格式的供应商；「{}」请改用直连模式，或把供应商地址换成 OpenAI 兼容接口",
+                "路由 / 聚合模式只支持 OpenAI Chat Completions 格式的供应商；「{}」请把供应商地址换成 OpenAI 兼容接口",
                 provider.name
             )));
         }
-        let api_format = if mode == MODE_DIRECT {
-            provider_format.clone()
-        } else {
-            API_FORMAT_OPENAI.to_string()
-        };
+        // 本机代理只实现 OpenAI Chat Completions，上面的检查已把其余格式挡掉。
+        let api_format = API_FORMAT_OPENAI.to_string();
 
         // 默认模型排第一：Trae 的模型选择器按写入顺序展示，这样「默认」就是第一个。
         let default_model = provider.default_model.trim();
@@ -1219,17 +1275,6 @@ fn build_desired(
 
         for model in ordered {
             let (model_name, base_url, api_key) = match mode {
-                MODE_DIRECT => {
-                    if used_names.contains(&model.id) {
-                        // 同名模型只能留一个，否则 Trae 会当成同一个模型。
-                        continue;
-                    }
-                    (
-                        model.id.clone(),
-                        upstream_endpoint(&provider.base_url, &api_format),
-                        provider.api_key.clone(),
-                    )
-                }
                 MODE_ROUTE => (
                     model.id.clone(),
                     route_url.clone(),
@@ -1263,7 +1308,10 @@ fn build_desired(
                 }
             }
 
-            used_names.insert(model_name.clone());
+            // 同名模型只能留一条，否则 Trae 会当成同一个模型互相覆盖。
+            if !used_names.insert(model_name.clone()) {
+                continue;
+            }
             used_display.insert(display_name.clone());
             desired.push(DesiredModel {
                 signature: signature(&display_name, &base_url, &api_key, &api_format, model),
@@ -1294,14 +1342,11 @@ pub async fn apply(
         return Err(AppError::InvalidInput("还没有配置任何供应商".to_string()));
     }
 
-    let (proxy_origin, _) = if mode == MODE_DIRECT {
-        (String::new(), String::new())
-    } else {
-        proxy_service
-            .build_proxy_urls()
-            .await
-            .map_err(AppError::InvalidInput)?
-    };
+    // 所有模式都走本机代理：直连已下线，代理是唯一能统计 token 用量的通道。
+    let (proxy_origin, _) = proxy_service
+        .build_proxy_urls()
+        .await
+        .map_err(AppError::InvalidInput)?;
 
     let active = match mode.as_str() {
         MODE_ROUTE => Some(
@@ -1644,18 +1689,30 @@ mod tests {
     }
 
     #[test]
-    fn direct_mode_keeps_api_format_and_endpoint() {
+    fn legacy_direct_mode_migrates_to_route() {
+        assert_eq!(normalize_mode("direct").unwrap(), MODE_ROUTE);
+        assert_eq!(normalize_mode(" direct ").unwrap(), MODE_ROUTE);
+        assert_eq!(normalize_mode("route").unwrap(), MODE_ROUTE);
+        assert_eq!(normalize_mode("aggregate").unwrap(), MODE_AGGREGATE);
+        assert!(normalize_mode("nope").is_err());
+    }
+
+    #[test]
+    fn route_mode_never_writes_upstream_key() {
         let desired = build_desired(
-            MODE_DIRECT,
-            &[provider_with_format(API_FORMAT_ANTHROPIC)],
-            None,
-            "http://127.0.0.1:8787/trae-cn",
+            MODE_ROUTE,
+            &[provider_with_format(API_FORMAT_OPENAI)],
+            Some("claude"),
+            "http://127.0.0.1:8787",
         )
-        .expect("direct mode should accept anthropic providers");
+        .expect("route mode should build desired models");
         assert_eq!(desired.len(), 1);
-        assert_eq!(desired[0].api_format, API_FORMAT_ANTHROPIC);
-        assert_eq!(desired[0].base_url, "https://api.anthropic.com/v1/messages");
-        assert_eq!(desired[0].api_key, "sk-ant");
+        assert_eq!(
+            desired[0].base_url,
+            "http://127.0.0.1:8787/trae-cn/route/v1/chat/completions"
+        );
+        assert_eq!(desired[0].api_key, "ccs-trae-cn-local");
+        assert_ne!(desired[0].api_key, "sk-ant");
     }
 
     #[test]

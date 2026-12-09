@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::app_config::AppType;
 use crate::error::AppError;
-use crate::services::skill::{SkillStorageLocation, SyncMethod};
+use crate::services::skill::{SkillService, SkillStorageLocation, SyncMethod};
 
 /// 自定义端点配置（历史兼容，实际存储在 provider.meta.custom_endpoints）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +58,13 @@ pub struct VisibleApps {
         default = "default_true"
     )]
     pub deepseek_harness: bool,
+    #[serde(
+        rename = "trae-cn",
+        alias = "traeCn",
+        alias = "trae_cn",
+        default = "default_true"
+    )]
+    pub trae_cn: bool,
     #[serde(default = "default_true")]
     pub mcode: bool,
 }
@@ -75,6 +82,7 @@ impl Default for VisibleApps {
             hermes: false, // 默认不显示，需用户手动启用
             pi: true,
             deepseek_harness: true,
+            trae_cn: true,
             mcode: true,
         }
     }
@@ -94,6 +102,7 @@ impl VisibleApps {
             AppType::Hermes => self.hermes,
             AppType::Pi => self.pi,
             AppType::DeepSeekHarness => self.deepseek_harness,
+            AppType::TraeCn => self.trae_cn,
             AppType::Mcode => self.mcode,
         }
     }
@@ -870,7 +879,42 @@ impl AppSettings {
         }
         let mut settings = loaded.settings;
         settings.normalize_paths();
+        settings.adopt_skills_manager_library();
         settings
+    }
+
+    /// 首次运行时把 Skills 的 SSOT 指向 `~/.skills-manager/skills`；该目录不存在时
+    /// 自动创建，缺失语义是空仓库（前提：CC Switch 自建库还是空的，说明它没在用）。
+    /// 用户之后在「存储与同步」里手选的存储位置不会再被覆盖。
+    fn adopt_skills_manager_library(&mut self) {
+        if !matches!(self.skill_storage_location, SkillStorageLocation::CcSwitch) {
+            return;
+        }
+        // 目录不存在自动创建；设置加载是 best-effort，创建失败只告警，
+        // 不能让 Skills Manager 目录问题导致整份 settings 加载失败。
+        let library = match SkillService::ensure_skills_manager_library_dir() {
+            Ok(path) => path,
+            Err(err) => {
+                log::warn!("自动创建 Skills Manager 中央库目录失败，跳过自动沿用: {err}");
+                return;
+            }
+        };
+        let local = crate::config::get_app_config_dir().join("skills");
+        let local_has_skill = std::fs::read_dir(&local)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().join("SKILL.md").is_file())
+            })
+            .unwrap_or(false);
+        if local_has_skill {
+            return;
+        }
+        self.skill_storage_location = SkillStorageLocation::SkillsManager;
+        log::info!(
+            "检测到 Skills Manager 中央库，Skills 存储沿用 {}",
+            library.display()
+        );
     }
 }
 
@@ -1431,7 +1475,8 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
         AppType::OpenCode => settings.current_provider_opencode.clone(),
         AppType::OpenClaw => settings.current_provider_openclaw.clone(),
         AppType::Hermes => settings.current_provider_hermes.clone(),
-        AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => None,
+        // Trae CN 有自己的供应商子系统（services/trae_cn.rs），不参与通用供应商表。
+        AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => None,
     }
 }
 
@@ -1442,7 +1487,10 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
 pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), AppError> {
     // Pi and DeepSeek Harness keep no device-level current provider in the
     // settings store; skip the pointless read-modify-write of the file.
-    if matches!(app_type, AppType::Pi | AppType::DeepSeekHarness) {
+    if matches!(
+        app_type,
+        AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn
+    ) {
         return Ok(());
     }
     let id_owned = id.map(|s| s.to_string());
@@ -1455,7 +1503,7 @@ pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), 
         AppType::OpenCode => settings.current_provider_opencode = id_owned.clone(),
         AppType::OpenClaw => settings.current_provider_openclaw = id_owned.clone(),
         AppType::Hermes => settings.current_provider_hermes = id_owned.clone(),
-        AppType::Pi | AppType::DeepSeekHarness | AppType::Mcode => {}
+        AppType::Pi | AppType::DeepSeekHarness | AppType::TraeCn | AppType::Mcode => {}
     })
 }
 

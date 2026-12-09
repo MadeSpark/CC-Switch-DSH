@@ -2,6 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // 内置「预设 MCP」控制模式：由 agent 以 stdio MCP 服务器方式拉起，
+    // 只跑 JSON-RPC 主循环，不初始化 GUI / Tauri runtime。
+    if cc_switch_lib::mcp_control::is_control_invocation() {
+        std::process::exit(cc_switch_lib::mcp_control::run());
+    }
+
     // 在 Linux 上设置 WebKit 环境变量以解决 DMA-BUF 渲染问题
     // 某些 Linux 系统（如 Debian 13.2、Nvidia GPU）上 WebKitGTK 的 DMA-BUF 渲染器可能导致白屏/黑屏
     // 参考: https://github.com/tauri-apps/tauri/issues/9394

@@ -12,7 +12,9 @@ export type AppType =
   | "openclaw"
   | "hermes"
   | "pi"
-  | "mcode";
+  | "mcode"
+  | "deepseek-harness"
+  | "trae-cn";
 
 /** Skill 应用启用状态 */
 export interface SkillApps {

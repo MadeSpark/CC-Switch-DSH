@@ -33,6 +33,7 @@ mod tests;
 
 // DAO 类型导出供外部使用
 pub use dao::custom_icons::{CustomIconEntry, CUSTOM_ICONS_KEY};
+pub use dao::presets::AssetPreset;
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
     GROKBUILD_OFFICIAL_PROVIDER_ID,
@@ -51,7 +52,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 20;
+pub(crate) const SCHEMA_VERSION: i32 = 21;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -292,6 +293,17 @@ impl Database {
         }
 
         Ok(rebuilt)
+    }
+
+    /// 设置 SQLite 忙等待超时（毫秒）。
+    ///
+    /// 内置 MCP 控制模式（`cc-switch.exe --mcp-control`）会与图形界面进程同时访问
+    /// 同一个数据库文件；没有忙等待时偶发的并发写会直接返回 SQLITE_BUSY。
+    pub fn set_busy_timeout(&self, millis: u32) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.busy_timeout(std::time::Duration::from_millis(u64::from(millis)))
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     /// 检查 MCP 服务器表是否为空

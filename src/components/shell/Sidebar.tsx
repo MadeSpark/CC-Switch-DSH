@@ -30,7 +30,7 @@ import type { CustomApp } from "@/lib/api/customApps";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
 import { APP_IDS } from "@/config/appConfig";
 import type { GlobalPage, SettingsSection, View } from "@/lib/navigation";
-import { isAppPage, supportsMcp, supportsSkills } from "@/lib/navigation";
+import { isAppPage } from "@/lib/navigation";
 import { SkillsIcon } from "@/components/BrandIcons";
 import { sidebarWidth, useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
@@ -270,9 +270,6 @@ function MainDirectory({
       : undefined;
   const todayTrailing = todayValues.length > 1 ? todayValues : todayValues[0];
 
-  const hasMcpSupport = supportsMcp(activeApp);
-  const hasSkillsSupport = supportsSkills(activeApp);
-
   const globals: {
     page: GlobalPage;
     label: string;
@@ -281,12 +278,9 @@ function MainDirectory({
     trailingLabel?: string;
     alert?: string;
   }[] = [
-    ...(hasMcpSupport
-      ? [{ page: "mcp" as const, label: "MCP", icon: Server }]
-      : []),
-    ...(hasSkillsSupport
-      ? [{ page: "skills" as const, label: "Skills", icon: SkillsIcon }]
-      : []),
+    // MCP 与 Skills 是跨应用的资产中心，和「自定义应用 / 提示词 / 用量」同组
+    { page: "mcp", label: "MCP", icon: Server },
+    { page: "skills", label: "Skills", icon: SkillsIcon },
     {
       page: "customApps",
       label: t("customApps.title"),
@@ -388,6 +382,13 @@ function MainDirectory({
           collapsed ? "flex-col" : "gap-1 px-2",
         )}
       >
+        {/* 全局项与「应用 · 设置」之间的分组线；收起时和上面全局项一样无间隙 */}
+        <div
+          className={cn(
+            "h-px shrink-0 bg-border",
+            collapsed ? "mx-3 my-1" : "mx-2 my-1",
+          )}
+        />
         <NavItem
           collapsed={collapsed}
           compact={!collapsed}

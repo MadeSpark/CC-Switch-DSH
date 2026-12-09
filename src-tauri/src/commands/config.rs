@@ -165,6 +165,14 @@ pub async fn get_config_status(
                     .to_string(),
             })
         }
+        // Trae CN 的配置目录由它自己的供应商子系统托管（%APPDATA%\Trae CN\User）。
+        AppType::TraeCn => {
+            let dir = crate::services::trae_cn::user_data_dir();
+            Ok(ConfigStatus {
+                exists: dir.join("mcp.json").exists() || dir.is_dir(),
+                path: dir.to_string_lossy().to_string(),
+            })
+        }
     }
 }
 
@@ -188,6 +196,7 @@ pub async fn get_config_dir(app: String) -> Result<String, String> {
         AppType::Hermes => crate::hermes_config::get_hermes_dir(),
         AppType::Pi => crate::pi_config::get_pi_agent_dir().map_err(|e| e.to_string())?,
         AppType::DeepSeekHarness => crate::deepseek_harness_config::get_dsh_home(),
+        AppType::TraeCn => crate::services::trae_cn::user_data_dir(),
         AppType::Mcode => crate::mcode_config::config_path()
             .parent()
             .unwrap()
@@ -212,6 +221,7 @@ pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, 
         AppType::Hermes => crate::hermes_config::get_hermes_dir(),
         AppType::Pi => crate::pi_config::get_pi_agent_dir().map_err(|e| e.to_string())?,
         AppType::DeepSeekHarness => crate::deepseek_harness_config::get_dsh_home(),
+        AppType::TraeCn => crate::services::trae_cn::user_data_dir(),
         AppType::Mcode => crate::mcode_config::config_path()
             .parent()
             .unwrap()
