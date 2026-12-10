@@ -1027,9 +1027,10 @@ pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
 /// Returns `Ok(true)` if a provider was actually imported,
 /// `Ok(false)` if skipped (providers already exist for this app).
 pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
-    // Additive mode apps (OpenCode, OpenClaw) should use their dedicated
-    // import_xxx_providers_from_live functions, not this generic default config import
-    if app_type.is_additive_mode() || matches!(app_type, AppType::DeepSeekHarness) {
+    // 只有实现了读取分支的应用才走通用导入；其余应用各有专用入口。
+    // 用能力判断而不是黑名单：新增应用时漏改黑名单会让启动编排直接崩（见
+    // supports_generic_live_import 的注释）。Claude Desktop 例外——它需要明确报错。
+    if !app_type.supports_generic_live_import() && !matches!(app_type, AppType::ClaudeDesktop) {
         return Ok(false);
     }
 
@@ -1134,7 +1135,10 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         | AppType::DeepSeekHarness
         | AppType::TraeCn
         | AppType::Mcode => {
-            unreachable!("unsupported apps are handled by early return")
+            // 能力判断和这里的读取分支不一致时也绝不能崩：启动路径上一个 panic
+            // 会让整个应用静默退出（4.0.14-dsh.40 的 Trae CN 事故）。
+            log::warn!("{} 没有通用 Live 导入实现，跳过本次导入", app_type.as_str());
+            return Ok(false);
         }
     };
 
@@ -1203,7 +1207,9 @@ pub fn should_import_default_config_on_startup(
     state: &AppState,
     app_type: &AppType,
 ) -> Result<bool, AppError> {
-    if app_type.is_additive_mode() || matches!(app_type, AppType::DeepSeekHarness) {
+    // 没有通用导入实现的应用直接跳过：这条路径在启动编排里跑，任何 panic 都会让应用
+    // 起不来。Trae CN / MCode 属于这一类（专用页面管理，不从这里导入）。
+    if !app_type.supports_generic_live_import() {
         return Ok(false);
     }
 
@@ -1523,6 +1529,49 @@ pub fn remove_openclaw_provider_from_live(provider_id: &str) -> Result<(), AppEr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn memory_state() -> AppState {
+        AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ))
+    }
+
+    /// 回归 4.0.14-dsh.40 启动崩溃：Trae CN 进了 `AppType::all()`，却不在导入黑名单里，
+    /// 新机器启动遍历到 trae-cn 就落进 `unreachable!`，主线程 panic、应用静默退出
+    /// （用户看到的就是「双击没反应」）。这些应用必须被跳过，绝不能崩。
+    #[test]
+    fn non_generic_apps_skip_default_config_import_instead_of_panicking() {
+        let state = memory_state();
+        for app in [
+            AppType::TraeCn,
+            AppType::Mcode,
+            AppType::DeepSeekHarness,
+            AppType::OpenCode,
+            AppType::OpenClaw,
+            AppType::Hermes,
+            AppType::Pi,
+        ] {
+            assert!(
+                !should_import_default_config_on_startup(&state, &app).unwrap(),
+                "{app:?} 不应在启动时导入默认配置"
+            );
+            assert!(
+                !import_default_config(&state, app.clone()).unwrap(),
+                "{app:?} 不应走通用导入"
+            );
+        }
+    }
+
+    /// Claude Desktop 例外：仍要明确报「不支持通用导入」，不能静默跳过。
+    #[test]
+    fn claude_desktop_keeps_explicit_unsupported_error() {
+        let state = memory_state();
+        let error = import_default_config(&state, AppType::ClaudeDesktop).unwrap_err();
+        assert!(
+            error.to_string().contains("Claude Desktop"),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn claude_common_config_remove_strips_what_old_versions_merged() {

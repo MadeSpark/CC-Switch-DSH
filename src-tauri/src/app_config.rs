@@ -500,6 +500,23 @@ impl AppType {
         )
     }
 
+    /// 通用「把 Live 配置导入成 default 供应商」是否适用于这个应用。
+    ///
+    /// 只有这四个应用在 `services::provider::import_default_config` 里实现了读取分支。
+    /// 其余应用各有专用导入入口（OpenCode / OpenClaw / Hermes / Pi 的 additive 导入、
+    /// DeepSeek Harness 的专用导入），或者压根不导入（Trae CN、MCode）。
+    ///
+    /// 启动编排和手动导入都必须先过这道能力判断：这里原来是「additive + DeepSeekHarness」
+    /// 黑名单，4.0.14-dsh.40 往 `AppType::all()` 里加了 Trae CN 之后漏改，启动遍历到
+    /// `trae-cn` 就落进 `import_default_config` 的 `unreachable!`，主线程 panic、
+    /// 应用启动即退出（新机器尤其必现：库里还没有任何 trae-cn 供应商行）。
+    pub fn supports_generic_live_import(&self) -> bool {
+        matches!(
+            self,
+            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
+        )
+    }
+
     pub fn supports_local_proxy(&self) -> bool {
         matches!(
             self,
@@ -1102,6 +1119,21 @@ mod tests {
     use std::env;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn generic_live_import_covers_exactly_the_four_switch_apps() {
+        for app in AppType::all() {
+            let expected = matches!(
+                app,
+                AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
+            );
+            assert_eq!(
+                app.supports_generic_live_import(),
+                expected,
+                "{app:?} 的通用导入能力判断与预期不符"
+            );
+        }
+    }
 
     #[test]
     fn app_type_deserializes_deepseek_harness_with_hyphen() {
