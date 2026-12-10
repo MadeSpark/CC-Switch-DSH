@@ -4,13 +4,14 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { dshApi, type DshRelayStatus } from "@/lib/api/dsh";
+import { dshApi, dshRelaySelfCheck, type DshRelayStatus } from "@/lib/api/dsh";
 import { proxyKeys } from "./proxy";
 
 export const dshKeys = {
   all: ["dsh"] as const,
   currentState: ["dsh", "currentState"] as const,
   relayStatus: ["dsh", "relayStatus"] as const,
+  relaySelfCheck: ["dsh", "relaySelfCheck"] as const,
 };
 
 export const invalidateDshProviderCaches = async (queryClient: QueryClient) => {
@@ -43,6 +44,34 @@ export function useDshRelayStatus(enabled = true) {
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 5_000,
+  });
+}
+
+/**
+ * DSH 中转自检（repair=false 只诊断不修改）。中转开关开着才跑：
+ * 组件挂载时和窗口重新聚焦时各诊断一次（沿用全局 refetchOnWindowFocus 默认值），
+ * 命令未就绪或失败时保持静默，由界面显示「自检失败」。
+ */
+export function useDshRelaySelfCheck(enabled = true) {
+  return useQuery({
+    queryKey: dshKeys.relaySelfCheck,
+    queryFn: () => dshRelaySelfCheck(false),
+    enabled,
+    retry: false,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** 自检发现问题后的「修复」：repair=true，结果写回自检缓存并刷新中转状态列表。 */
+export function useRepairDshRelay() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => dshRelaySelfCheck(true),
+    onSuccess: (health) => {
+      queryClient.setQueryData(dshKeys.relaySelfCheck, health);
+      // 修复会重写 provider 地址，状态页签里的列表要跟着刷新
+      void queryClient.invalidateQueries({ queryKey: dshKeys.relayStatus });
+    },
   });
 }
 

@@ -5271,7 +5271,25 @@
     "noProviders": "中継が有効になると、各プロバイダーのアドレスがここに表示されます。",
     "noProvidersAttached": "リレーは有効ですが、provider のアドレスが書き換えられていません。DSH に有効な provider 設定がない可能性があります。設定かログを確認してください。",
     "relayed": "中継中",
-    "direct": "直接"
+    "direct": "直接",
+    "selfCheck": {
+      "title": "状態セルフチェック",
+      "run": "今すぐチェック",
+      "repair": "修復",
+      "running": "チェック中…",
+      "repairing": "修復中…",
+      "ok": "正常",
+      "issuesFound": "{{count}} 件の異常を検出",
+      "repaired": "{{count}} 件を修復しました",
+      "failed": "セルフチェック失敗：{{detail}}",
+      "disabledHint": "DSH 中継を有効にすると、ルーティングモードのドリフトを検出して修復できます。",
+      "staleProviders": "中継用に書き換えられていないアドレス: {{names}}",
+      "issueProxyDown": "ローカルプロキシが実行されていません",
+      "issueLedgerMissing": "直結アドレスのバックアップがありません",
+      "issuePortMismatch": "中継ポートと設定が一致していません",
+      "issueTargetMissing": "中継対象のプロバイダーが存在しません",
+      "issueOrphanedConfig": "設定に中継アドレスが残っています"
+    }
   },
   "dshReasoning": {
     "search": "推論レベルを検索...",

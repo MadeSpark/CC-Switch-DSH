@@ -1,6 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
+pub use crate::services::dsh_relay::DshRelayHealth;
 use crate::services::dsh_relay::{self, DshRelayProvider, DshRelaySnapshot};
 use crate::settings;
 use crate::store::AppState;
@@ -61,6 +62,20 @@ pub async fn dsh_set_relay(
         return Err(format!("保存 DSH 中转开关失败: {error}"));
     }
     Ok(status_from(snapshot))
+}
+
+/// 运行期自检。默认只读；传 repair=true 才会启动代理、补齐账本/目标或清理孤儿配置。
+#[tauri::command]
+pub async fn dsh_relay_self_check(
+    state: State<'_, AppState>,
+    repair: Option<bool>,
+) -> Result<DshRelayHealth, String> {
+    Ok(dsh_relay::self_check(
+        &state.proxy_service,
+        state.db.as_ref(),
+        repair.unwrap_or(false),
+    )
+    .await)
 }
 
 /// 「退出后自动切回原始地址」开关。只改设置，退出时由退出钩子执行恢复。

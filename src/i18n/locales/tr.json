@@ -5159,7 +5159,25 @@
     "noProviders": "Aktarım açıldığında sağlayıcı adresleri burada görünür.",
     "noProvidersAttached": "Aktarım devrede ancak hiçbir provider adresi yeniden yazılmadı — DSH'de kullanılabilir provider yapılandırması olmayabilir. Yapılandırmayı veya günlükleri kontrol edin.",
     "relayed": "Aktarılıyor",
-    "direct": "Doğrudan"
+    "direct": "Doğrudan",
+    "selfCheck": {
+      "title": "Durum özdenetimi",
+      "run": "Şimdi denetle",
+      "repair": "Onar",
+      "running": "Denetleniyor…",
+      "repairing": "Onarılıyor…",
+      "ok": "Normal",
+      "issuesFound": "{{count}} sorun bulundu",
+      "repaired": "{{count}} öğe onarıldı",
+      "failed": "Özdenetim başarısız: {{detail}}",
+      "disabledHint": "Rota modu kaymalarını algılamak ve onarmak için DSH aktarımını açın.",
+      "staleProviders": "Aktarım adresi yazılmayan sağlayıcılar: {{names}}",
+      "issueProxyDown": "Yerel proxy servisi çalışmıyor",
+      "issueLedgerMissing": "Doğrudan bağlantı yedek kaydı eksik",
+      "issuePortMismatch": "Aktarım bağlantı noktası yapılandırmayla uyuşmuyor",
+      "issueTargetMissing": "Aktarım hedefi sağlayıcı artık yok",
+      "issueOrphanedConfig": "Yapılandırmada aktarım adresi kalmış"
+    }
   },
   "dshReasoning": {
     "search": "Akıl yürütme düzeylerinde ara...",

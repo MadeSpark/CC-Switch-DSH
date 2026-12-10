@@ -1220,6 +1220,31 @@ pub fn run() {
                     crate::services::dsh_relay::heal_on_startup(&proxy_service, &db).await;
                 });
             }
+            // DSH 中转运行期自检：代理换端口、账本丢失这类漂移只在启动时兜一次是不够的——
+            // 用户看到的「路由模式用不了、切直连再切回来才好」就是漂移没人修。开关开着时每
+            // 60s 跑一次带修复的自检；关着时整段跳过，不做任何副作用。
+            {
+                let proxy_service = app_state.proxy_service.clone();
+                let db = app_state.db.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                    ticker.tick().await; // 首拍让位给 heal_on_startup
+                    loop {
+                        ticker.tick().await;
+                        let (relay_enabled, _) = crate::settings::get_dsh_relay_flags();
+                        if !relay_enabled {
+                            continue;
+                        }
+                        let health =
+                            crate::services::dsh_relay::self_check(&proxy_service, &db, true).await;
+                        if !health.repaired.is_empty() {
+                            log::info!("[DSH-Relay] 运行期自检已修复: {:?}", health.repaired);
+                        } else if !health.ok {
+                            log::warn!("[DSH-Relay] 运行期自检未通过: {:?}", health.issues);
+                        }
+                    }
+                });
+            }
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
 
@@ -1785,6 +1810,7 @@ pub fn run() {
             commands::set_dsh_current_model,
             // DSH 中转（退出后自动切回原地址）
             commands::dsh_relay_status,
+            commands::dsh_relay_self_check,
             commands::dsh_set_relay,
             commands::dsh_set_restore_on_exit,
             // Trae CN 自定义模型

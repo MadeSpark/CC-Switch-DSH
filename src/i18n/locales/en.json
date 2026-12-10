@@ -5272,7 +5272,25 @@
     "noProviders": "Provider addresses appear here once the relay is on.",
     "noProvidersAttached": "Relay is attached, but no provider address was rewritten — DSH may have no usable provider config. Check the config or logs.",
     "relayed": "Relayed",
-    "direct": "Direct"
+    "direct": "Direct",
+    "selfCheck": {
+      "title": "Self-check",
+      "run": "Run self-check",
+      "repair": "Repair",
+      "running": "Checking…",
+      "repairing": "Repairing…",
+      "ok": "Healthy",
+      "issuesFound": "{{count}} issue(s) detected",
+      "repaired": "Repaired {{count}} item(s)",
+      "failed": "Self-check failed: {{detail}}",
+      "disabledHint": "Enable DSH relay to run a self-check that detects and repairs route-mode drift.",
+      "staleProviders": "Not relayed as expected: {{names}}",
+      "issueProxyDown": "Local proxy service is not running",
+      "issueLedgerMissing": "Direct-connection backup ledger is missing",
+      "issuePortMismatch": "Relay port does not match the written config",
+      "issueTargetMissing": "A relay target provider no longer exists",
+      "issueOrphanedConfig": "Relay URL left over in the config"
+    }
   },
   "dshReasoning": {
     "search": "Search reasoning levels...",

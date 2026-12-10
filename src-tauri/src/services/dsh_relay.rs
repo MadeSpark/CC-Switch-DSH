@@ -31,9 +31,16 @@ use crate::error::AppError;
 use crate::proxy::http_client;
 use crate::proxy::ProxyStatus;
 use crate::services::proxy::{proxy_origin, ProxyService};
+use crate::settings;
 
 const STATE_FILE_NAME: &str = "dsh_relay_state.json";
 const BASE_URL_FIELD: &str = "baseURL";
+
+const ISSUE_PROXY_DOWN: &str = "proxy_down";
+const ISSUE_LEDGER_MISSING: &str = "ledger_missing";
+const ISSUE_PORT_MISMATCH: &str = "port_mismatch";
+const ISSUE_TARGET_MISSING: &str = "target_missing";
+const ISSUE_ORPHANED_CONFIG: &str = "orphaned_config";
 
 /// 一个 DSH 供应商的地址记录：接管前是什么、接管时写成了什么。
 ///
@@ -65,6 +72,58 @@ pub struct DshRelaySnapshot {
     /// 永远序列化成数组：前端按数组遍历，`null` 会让它在 `.map` 上炸。
     #[serde(default)]
     pub providers: Vec<DshRelayProvider>,
+}
+
+/// 运行期自检结果：给前端/命令层判断现在是否健康，以及一键修复实际修好了什么。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DshRelayHealth {
+    pub enabled: bool,
+    /// 以账本为准的接管标记；文件里残留的中转地址另由 issues 报告。
+    pub attached: bool,
+    pub proxy_running: bool,
+    pub proxy_port: Option<u16>,
+    pub relay_base_url: Option<String>,
+    /// 当前 DSH 配置里仍指向 /dsh/ 的供应商数量。
+    pub live_providers: usize,
+    /// 端口已漂移或转发目标缺失的供应商。
+    pub stale_providers: Vec<String>,
+    pub issues: Vec<String>,
+    /// 只记录修复后在独立回读中确认已经消失的问题码。
+    pub repaired: Vec<String>,
+    pub ok: bool,
+}
+
+/// 纯分类结果；真正执行修复与落盘留在 self_check 里。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RelayHealthIssues {
+    live_providers: usize,
+    stale_providers: Vec<String>,
+    issues: Vec<String>,
+}
+
+struct RelayObservation {
+    enabled: bool,
+    snapshot: DshRelaySnapshot,
+    proxy_status: ProxyStatus,
+    live: Vec<(String, LiveProvider)>,
+}
+
+impl RelayObservation {
+    fn proxy_running(&self) -> bool {
+        self.proxy_status.running && self.proxy_status.port != 0
+    }
+
+    fn proxy_port(&self) -> Option<u16> {
+        self.proxy_running().then_some(self.proxy_status.port)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelayRepairAction {
+    StartProxy,
+    Attach,
+    Detach,
 }
 
 /// 请求转发时真正要用的东西：原始地址，外加兜底补认证要用的 api 类型和密钥。
@@ -142,6 +201,119 @@ fn relay_origin(base_url: &str) -> Option<String> {
     Some(format!("{}://{host}:{port}", url.scheme()))
 }
 
+fn relay_url_port(base_url: &str) -> Option<u16> {
+    url::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.port_or_known_default())
+}
+
+/// 按固定顺序、互斥地算出五类问题。纯函数，不读文件、不改代理，方便把每一种漂移都钉进单测。
+fn assess_health(
+    enabled: bool,
+    attached: bool,
+    proxy_running: bool,
+    proxy_port: Option<u16>,
+    live: &[(String, LiveProvider)],
+    target_exists: impl Fn(&str) -> bool,
+) -> RelayHealthIssues {
+    let relayed: Vec<(&str, &str)> = live
+        .iter()
+        .filter_map(|(provider_id, provider)| {
+            provider
+                .base_url
+                .as_deref()
+                .filter(|base_url| is_relay_url(base_url))
+                .map(|base_url| (provider_id.as_str(), base_url))
+        })
+        .collect();
+    let proxy_running = proxy_running && proxy_port.is_some_and(|port| port != 0);
+    let mut result = RelayHealthIssues {
+        live_providers: relayed.len(),
+        ..RelayHealthIssues::default()
+    };
+
+    if enabled && !proxy_running {
+        result.issues.push(ISSUE_PROXY_DOWN.to_string());
+    }
+    if !enabled && (attached || !relayed.is_empty()) {
+        result.issues.push(ISSUE_ORPHANED_CONFIG.to_string());
+    }
+    if enabled && (!attached || relayed.is_empty()) {
+        result.issues.push(ISSUE_LEDGER_MISSING.to_string());
+    }
+
+    let mut port_mismatch = false;
+    let mut target_missing = false;
+    for (provider_id, base_url) in relayed.into_iter().filter(|_| enabled) {
+        let mut stale = false;
+        if proxy_running && relay_url_port(base_url) != proxy_port {
+            stale = true;
+            port_mismatch = true;
+        }
+        if !target_exists(provider_id) {
+            stale = true;
+            target_missing = true;
+        }
+        if stale && !result.stale_providers.iter().any(|id| id == provider_id) {
+            result.stale_providers.push(provider_id.to_string());
+        }
+    }
+    if port_mismatch {
+        result.issues.push(ISSUE_PORT_MISMATCH.to_string());
+    }
+    if target_missing {
+        result.issues.push(ISSUE_TARGET_MISSING.to_string());
+    }
+    result
+}
+
+/// 修复动作只由本次回读出的问题决定。`repair=false` 永远返回空计划，保证干跑不动任何状态。
+fn plan_repair(
+    repair: bool,
+    enabled: bool,
+    assessment: &RelayHealthIssues,
+) -> Vec<RelayRepairAction> {
+    if !repair {
+        return Vec::new();
+    }
+    let has = |issue: &str| assessment.issues.iter().any(|value| value == issue);
+    let mut actions = Vec::new();
+    if enabled {
+        if has(ISSUE_PROXY_DOWN) {
+            actions.push(RelayRepairAction::StartProxy);
+        }
+        if has(ISSUE_LEDGER_MISSING) || has(ISSUE_PORT_MISMATCH) || has(ISSUE_TARGET_MISSING) {
+            actions.push(RelayRepairAction::Attach);
+        }
+    } else if has(ISSUE_ORPHANED_CONFIG) {
+        actions.push(RelayRepairAction::Detach);
+    }
+    actions
+}
+
+fn observed_relay_base_url(
+    proxy_running: bool,
+    proxy_address: &str,
+    proxy_port: Option<u16>,
+    snapshot: &DshRelaySnapshot,
+    live: &[(String, LiveProvider)],
+) -> Option<String> {
+    if proxy_running {
+        if let Some(port) = proxy_port.filter(|port| *port != 0) {
+            return Some(proxy_origin(proxy_address, port));
+        }
+    }
+    snapshot.base_url.clone().or_else(|| {
+        live.iter().find_map(|(_, provider)| {
+            provider
+                .base_url
+                .as_deref()
+                .filter(|base_url| is_relay_url(base_url))
+                .and_then(relay_origin)
+        })
+    })
+}
+
 /// 是否处于接管状态。
 ///
 /// 不只看账本：账本可能被上一版恢复失败时清掉，而文件里还留着中转地址——那种状态同样
@@ -210,7 +382,10 @@ fn refresh_targets() {
     }
 }
 
-fn apply_targets(snapshot: &DshRelaySnapshot, live: &[(String, LiveProvider)]) {
+fn targets_from(
+    snapshot: &DshRelaySnapshot,
+    live: &[(String, LiveProvider)],
+) -> HashMap<String, RelayTarget> {
     let mut targets = HashMap::new();
     if snapshot.attached {
         for provider in snapshot.providers.iter().filter(|entry| entry.relayed) {
@@ -243,9 +418,13 @@ fn apply_targets(snapshot: &DshRelaySnapshot, live: &[(String, LiveProvider)]) {
             );
         }
     }
+    targets
+}
+
+fn apply_targets(snapshot: &DshRelaySnapshot, live: &[(String, LiveProvider)]) {
     *TARGETS
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = targets;
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = targets_from(snapshot, live);
     LOADED.store(true, Ordering::Relaxed);
 }
 
@@ -531,6 +710,129 @@ pub async fn attach(
     Ok(status())
 }
 
+async fn observe_relay_state(proxy_service: &ProxyService) -> RelayObservation {
+    let (enabled, _) = settings::get_dsh_relay_flags();
+    let snapshot = read_snapshot();
+    let proxy_status = match proxy_service.get_status().await {
+        Ok(status) => status,
+        Err(error) => {
+            log::warn!("[DSH-Relay] 自检读取代理状态失败: {error}");
+            ProxyStatus::default()
+        }
+    };
+    let live = match live_providers() {
+        Ok(live) => live,
+        Err(error) => {
+            log::warn!("[DSH-Relay] 自检读取 DSH 配置失败: {error}");
+            Vec::new()
+        }
+    };
+    RelayObservation {
+        enabled,
+        snapshot,
+        proxy_status,
+        live,
+    }
+}
+
+fn assess_observation(observation: &RelayObservation) -> RelayHealthIssues {
+    let targets = targets_from(&observation.snapshot, &observation.live);
+    assess_health(
+        observation.enabled,
+        observation.snapshot.attached,
+        observation.proxy_status.running,
+        observation.proxy_port(),
+        &observation.live,
+        |provider_id| targets.contains_key(provider_id),
+    )
+}
+
+fn health_from(
+    observation: RelayObservation,
+    assessment: RelayHealthIssues,
+    before: &[String],
+) -> DshRelayHealth {
+    let repaired = before
+        .iter()
+        .filter(|issue| !assessment.issues.iter().any(|current| current == *issue))
+        .cloned()
+        .collect();
+    DshRelayHealth {
+        enabled: observation.enabled,
+        attached: observation.snapshot.attached,
+        proxy_running: observation.proxy_running(),
+        proxy_port: observation.proxy_port(),
+        relay_base_url: observed_relay_base_url(
+            observation.proxy_running(),
+            &observation.proxy_status.address,
+            observation.proxy_port(),
+            &observation.snapshot,
+            &observation.live,
+        ),
+        live_providers: assessment.live_providers,
+        stale_providers: assessment.stale_providers,
+        issues: assessment.issues,
+        repaired,
+        ok: false,
+    }
+}
+
+/// 运行期自检；只有显式 repair=true 才动代理、账本或 DSH 地址。
+///
+/// 修复结果不信任任何动作自己的返回值：全部执行完后再独立回读一次，只有新状态里
+/// 确实消失的问题码才进入 repaired。单项修复失败只记 warn，剩下能修的问题继续修。
+pub async fn self_check(
+    proxy_service: &ProxyService,
+    database: &Database,
+    repair: bool,
+) -> DshRelayHealth {
+    let initial_observation = observe_relay_state(proxy_service).await;
+    let initial_issues = assess_observation(&initial_observation);
+    let mut before_observation = initial_observation;
+    let mut before_issues = initial_issues.clone();
+    let mut repair_before_issues = initial_issues.issues;
+    let mut start_attempted = false;
+
+    // 只要准备修复且接管仍开启，就先把代理拉起来，再用真实监听端口做后续地址判定。
+    // 否则代理关着时没有当前端口，启动后才发现端口漂移会漏掉同一轮修复。
+    if repair && before_observation.enabled && before_observation.proxy_port().is_none() {
+        start_attempted = true;
+        if let Err(error) = ensure_running(proxy_service).await {
+            log::warn!("[DSH-Relay] 运行期自检启动代理失败: {error}");
+        }
+        before_observation = observe_relay_state(proxy_service).await;
+        before_issues = assess_observation(&before_observation);
+        // 代理启动后才可见的漂移也属于本轮修复前状态，修复成功时同样应进入 repaired。
+        for issue in &before_issues.issues {
+            if !repair_before_issues.contains(issue) {
+                repair_before_issues.push(issue.clone());
+            }
+        }
+    }
+
+    let actions = plan_repair(repair, before_observation.enabled, &before_issues)
+        .into_iter()
+        .filter(|action| !(start_attempted && *action == RelayRepairAction::StartProxy));
+
+    for action in actions {
+        let outcome: Result<(), String> = match action {
+            RelayRepairAction::StartProxy => ensure_running(proxy_service).await.map(|_| ()),
+            RelayRepairAction::Attach => attach(proxy_service, Some(database)).await.map(|_| ()),
+            RelayRepairAction::Detach => detach_with(Some(database)).map(|_| ()),
+        };
+        if let Err(error) = outcome {
+            log::warn!("[DSH-Relay] 运行期自检修复 {:?} 失败: {error}", action);
+        }
+    }
+
+    let after_observation = observe_relay_state(proxy_service).await;
+    let after_issues = assess_observation(&after_observation);
+    // 干跑没有“修复动作”，即使外部状态恰好变化，也不能把消失的码记成 repaired。
+    let repair_baseline: &[String] = if repair { &repair_before_issues } else { &[] };
+    let mut health = health_from(after_observation, after_issues, repair_baseline);
+    health.ok = health.issues.is_empty();
+    health
+}
 /// 一条要恢复的记录：哪个供应商、它的地址该换回什么。
 #[derive(Debug, Clone)]
 struct RestoreItem {
@@ -1084,6 +1386,145 @@ mod tests {
         }
     }
 
+    #[test]
+    fn proxy_down_is_reported_and_repair_plans_a_start() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("http://127.0.0.1:15721/dsh/deepseek-official"),
+        )];
+        let health = assess_health(true, true, false, None, &live, |_| true);
+        assert_eq!(health.issues, vec![ISSUE_PROXY_DOWN]);
+        assert_eq!(health.live_providers, 1);
+        assert!(health.stale_providers.is_empty());
+        assert_eq!(
+            plan_repair(true, true, &health),
+            vec![RelayRepairAction::StartProxy]
+        );
+    }
+
+    #[test]
+    fn port_mismatch_marks_the_provider_and_plans_a_reattach() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("http://127.0.0.1:15721/dsh/deepseek-official"),
+        )];
+        let health = assess_health(true, true, true, Some(15722), &live, |_| true);
+        assert_eq!(health.issues, vec![ISSUE_PORT_MISMATCH]);
+        assert_eq!(health.stale_providers, vec!["deepseek-official"]);
+        assert_eq!(
+            plan_repair(true, true, &health),
+            vec![RelayRepairAction::Attach]
+        );
+    }
+
+    #[test]
+    fn missing_relay_target_plans_a_reattach() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("http://127.0.0.1:15721/dsh/deepseek-official"),
+        )];
+        let health = assess_health(true, true, true, Some(15721), &live, |_| false);
+        assert_eq!(health.issues, vec![ISSUE_TARGET_MISSING]);
+        assert_eq!(health.stale_providers, vec!["deepseek-official"]);
+        assert_eq!(
+            plan_repair(true, true, &health),
+            vec![RelayRepairAction::Attach]
+        );
+    }
+
+    #[test]
+    fn disabled_relay_with_leftovers_is_orphaned_and_plans_a_detach() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("http://127.0.0.1:15721/dsh/deepseek-official"),
+        )];
+        let health = assess_health(false, true, true, Some(15721), &live, |_| true);
+        assert_eq!(health.issues, vec![ISSUE_ORPHANED_CONFIG]);
+        assert!(health.stale_providers.is_empty());
+        assert_eq!(
+            plan_repair(true, false, &health),
+            vec![RelayRepairAction::Detach]
+        );
+    }
+
+    #[test]
+    fn enabled_relay_without_attach_or_live_relays_is_ledger_missing() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("https://api.deepseek.com/anthropic"),
+        )];
+        let health = assess_health(true, false, true, Some(15721), &live, |_| false);
+        assert_eq!(health.issues, vec![ISSUE_LEDGER_MISSING]);
+        assert_eq!(health.live_providers, 0);
+        assert_eq!(
+            plan_repair(true, true, &health),
+            vec![RelayRepairAction::Attach]
+        );
+    }
+
+    #[test]
+    fn dry_run_never_plans_any_mutation() {
+        let live = vec![live_entry(
+            "deepseek-official",
+            "DeepSeek",
+            NativeProviderSource::DeepSeek,
+            Some("http://127.0.0.1:15721/dsh/deepseek-official"),
+        )];
+        let scenarios = [
+            assess_health(true, true, false, None, &live, |_| true),
+            assess_health(true, true, true, Some(15722), &live, |_| true),
+            assess_health(true, true, true, Some(15721), &live, |_| false),
+            assess_health(false, true, true, Some(15721), &live, |_| true),
+            assess_health(true, false, true, Some(15721), &live, |_| false),
+        ];
+        for health in scenarios {
+            assert!(
+                plan_repair(false, true, &health).is_empty(),
+                "repair=false must not schedule proxy, ledger, or config writes"
+            );
+        }
+    }
+
+    #[test]
+    fn health_serializes_with_camel_case_contract_fields() {
+        let health = DshRelayHealth {
+            enabled: true,
+            attached: true,
+            proxy_running: true,
+            proxy_port: Some(15721),
+            relay_base_url: Some("http://127.0.0.1:15721".to_string()),
+            live_providers: 1,
+            stale_providers: vec!["deepseek-official".to_string()],
+            issues: vec![ISSUE_TARGET_MISSING.to_string()],
+            repaired: vec![ISSUE_PROXY_DOWN.to_string()],
+            ok: false,
+        };
+        let json = serde_json::to_value(health).expect("health is serializable");
+        for field in [
+            "enabled",
+            "attached",
+            "proxyRunning",
+            "proxyPort",
+            "relayBaseUrl",
+            "liveProviders",
+            "staleProviders",
+            "issues",
+            "repaired",
+            "ok",
+        ] {
+            assert!(json.get(field).is_some(), "missing health field {field}");
+        }
+    }
     #[test]
     fn detects_relay_urls() {
         assert!(is_relay_url("http://127.0.0.1:15721/dsh/deepseek-official"));

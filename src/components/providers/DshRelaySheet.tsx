@@ -15,6 +15,7 @@ import {
   SettingsRow,
   SettingsSwitchRow,
 } from "@/components/settings/SettingsLayout";
+import { DshRelaySelfCheck } from "@/components/providers/DshRelaySelfCheck";
 import { useDshRelayStatus, useSetDshRestoreOnExit } from "@/lib/query/dsh";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -200,6 +201,11 @@ export function DshRelaySheet({ open, onOpenChange }: DshRelaySheetProps) {
                   </p>
                 </>
               )}
+            </SettingsCard>
+          </SettingsBlock>
+          <SettingsBlock title={t("dshRelay.selfCheck.title")}>
+            <SettingsCard>
+              <DshRelaySelfCheck enabled={status?.relayEnabled ?? false} />
             </SettingsCard>
           </SettingsBlock>
         </SheetBody>

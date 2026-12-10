@@ -24,6 +24,28 @@ export interface DshRelayStatus {
   providers: DshRelayProvider[];
 }
 
+/** `dsh_relay_self_check` 能发现的一类问题。 */
+export type DshRelayIssueCode =
+  | "proxy_down"
+  | "ledger_missing"
+  | "port_mismatch"
+  | "target_missing"
+  | "orphaned_config";
+
+/** `dsh_relay_self_check` 的返回：路由模式健康快照，repair=true 时附带修复清单。 */
+export interface DshRelayHealth {
+  enabled: boolean;
+  attached: boolean;
+  proxyRunning: boolean;
+  proxyPort: number | null;
+  relayBaseUrl: string | null;
+  liveProviders: number;
+  staleProviders: string[];
+  issues: DshRelayIssueCode[];
+  repaired: string[];
+  ok: boolean;
+}
+
 /** DSH Desktop 安装状态（官方 feed 探测结果）。 */
 export interface DshDesktopStatus {
   installed: boolean;
@@ -73,4 +95,11 @@ export const dshApi = {
   async setRestoreOnExit(enabled: boolean): Promise<DshRelayStatus> {
     return await invoke("dsh_set_restore_on_exit", { enabled });
   },
+
+  async relaySelfCheck(repair: boolean): Promise<DshRelayHealth> {
+    return await invoke("dsh_relay_self_check", { repair });
+  },
 };
+
+/** 运行一次 DSH 中转自检；repair=true 时顺手修复可修的问题。 */
+export const dshRelaySelfCheck = dshApi.relaySelfCheck;

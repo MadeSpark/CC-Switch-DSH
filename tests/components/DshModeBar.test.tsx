@@ -40,6 +40,28 @@ vi.mock("@/lib/query/dsh", () => ({
     mutateAsync: mocks.restoreAsync,
     isPending: false,
   }),
+  useDshRelaySelfCheck: () => ({
+    data: {
+      enabled: true,
+      attached: true,
+      proxyRunning: true,
+      proxyPort: 15721,
+      relayBaseUrl: "http://127.0.0.1:15721",
+      liveProviders: 1,
+      staleProviders: [],
+      issues: [],
+      repaired: [],
+      ok: true,
+    },
+    isFetching: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
+  useRepairDshRelay: () => ({
+    isPending: false,
+    isSuccess: false,
+    mutateAsync: vi.fn(),
+  }),
 }));
 vi.mock("sonner", () => ({
   toast: {

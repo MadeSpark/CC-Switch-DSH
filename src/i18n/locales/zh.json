@@ -5272,7 +5272,25 @@
     "noProviders": "接管开启时，各 provider 的地址会显示在这里。",
     "noProvidersAttached": "已接管，但没有任何 provider 地址被改写——DSH 配置里可能没有可用的 provider，请检查配置或查看日志。",
     "relayed": "已中转",
-    "direct": "直连"
+    "direct": "直连",
+    "selfCheck": {
+      "title": "状态自检",
+      "run": "立即自检",
+      "repair": "修复",
+      "running": "正在自检…",
+      "repairing": "修复中…",
+      "ok": "正常",
+      "issuesFound": "检测到 {{count}} 项异常",
+      "repaired": "已修复 {{count}} 项",
+      "failed": "自检失败：{{detail}}",
+      "disabledHint": "开启 DSH 中转后可运行自检，检测并修复路由模式的漂移。",
+      "staleProviders": "地址未按中转写入：{{names}}",
+      "issueProxyDown": "本机代理服务未运行",
+      "issueLedgerMissing": "直连地址备份缺失",
+      "issuePortMismatch": "中转端口与配置不一致",
+      "issueTargetMissing": "中转目标供应商已不存在",
+      "issueOrphanedConfig": "配置中残留中转地址"
+    }
   },
   "dshReasoning": {
     "search": "搜索思考等级…",

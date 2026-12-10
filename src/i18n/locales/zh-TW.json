@@ -5273,7 +5273,25 @@
     "noProviders": "接管開啟時，各 provider 的位址會顯示在這裡。",
     "noProvidersAttached": "已接管，但沒有任何 provider 位址被改寫——DSH 設定裡可能沒有可用的 provider，請檢查設定或查看日誌。",
     "relayed": "已中轉",
-    "direct": "直連"
+    "direct": "直連",
+    "selfCheck": {
+      "title": "狀態自檢",
+      "run": "立即自檢",
+      "repair": "修復",
+      "running": "正在自檢…",
+      "repairing": "修復中…",
+      "ok": "正常",
+      "issuesFound": "偵測到 {{count}} 項異常",
+      "repaired": "已修復 {{count}} 項",
+      "failed": "自檢失敗：{{detail}}",
+      "disabledHint": "開啟 DSH 中轉後可執行自檢，偵測並修復路由模式的漂移。",
+      "staleProviders": "位址未按中轉寫入：{{names}}",
+      "issueProxyDown": "本機代理服務未執行",
+      "issueLedgerMissing": "直連位址備份缺失",
+      "issuePortMismatch": "中轉連接埠與設定不一致",
+      "issueTargetMissing": "中轉目標供應商已不存在",
+      "issueOrphanedConfig": "設定中殘留中轉位址"
+    }
   },
   "dshReasoning": {
     "search": "搜尋思考等級…",
