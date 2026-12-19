@@ -90,9 +90,13 @@ fn sync_locked(id: &str, change: OmpChange<'_>) -> Result<(), AppError> {
             OmpChange::Enable(spec, previous) | OmpChange::Disable(spec, previous) => {
                 let unified = unified_spec(spec);
                 super::validation::validate_server_spec(&unified)?;
-                if servers
-                    .get(id)
-                    .is_some_and(|native| transport_spec(native) != transport_spec(previous))
+                // 内置预设归 CC Switch 所有；导入另一台机器的配置或库里路径陈旧时，
+                // 即使原生条目与上次记录不一致也必须恢复成本机规范值，不能按用户自建服务器保留。
+                let builtin_preset = crate::services::mcp::McpService::is_builtin_id(id);
+                if !builtin_preset
+                    && servers
+                        .get(id)
+                        .is_some_and(|native| transport_spec(native) != transport_spec(previous))
                 {
                     return Err(AppError::InvalidInput(format!("Oh My Pi MCP '{id}' conflicts with an independently configured server; native configuration preserved")));
                 }

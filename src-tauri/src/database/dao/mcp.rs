@@ -99,7 +99,7 @@ impl Database {
     pub fn get_mcp_server_rows(&self) -> Result<Rows<McpServer>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
-            .prepare(&format!("{MCP_SERVER_SELECT} ORDER BY name ASC, id ASC"))
+            .prepare(&format!("{MCP_SERVER_SELECT} ORDER BY CASE WHEN id = 'ccs-mcp-manager' THEN 0 ELSE 1 END, name ASC, id ASC"))
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let server_iter = stmt

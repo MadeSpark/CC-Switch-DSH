@@ -1161,6 +1161,14 @@ pub fn run() {
                 }
             }
 
+            // 3.1. 补齐内置「预设 MCP」：agent 通过它管理 CC Switch 里的其它 MCP。
+            // 必须放在上面的导入之后，避免导入来源里另一台机器的旧 exe 路径覆盖本机预设。
+            match crate::services::mcp::McpService::ensure_builtin_server(&app_state) {
+                Ok(true) => log::info!("✓ 已补齐内置预设 MCP（ccs-mcp-manager）"),
+                Ok(false) => {}
+                Err(e) => log::warn!("✗ 补齐内置预设 MCP 失败: {e}"),
+            }
+
             // 4. 导入提示词文件（表空时触发）
             if app_state.db.is_prompts_table_empty().unwrap_or(false) {
                 log::info!("Prompts table empty, importing from live configurations...");

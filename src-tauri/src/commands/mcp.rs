@@ -45,6 +45,11 @@ use crate::app_config::McpServer;
 pub async fn get_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<IndexMap<String, McpServer>, AppError> {
+    // 兜底自愈：即使列表在启动后由外部导入/手工改库触发刷新，下一次读取也会把
+    // ccs-mcp-manager 的 command 校正为当前进程的可执行路径。错误不阻断列表展示。
+    if let Err(e) = McpService::ensure_builtin_server(&state) {
+        log::warn!("刷新 MCP 列表时校验内置预设失败: {e}");
+    }
     McpService::get_all_servers(&state)
 }
 

@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use crate::app_config::{AppType, McpServer, MultiAppConfig};
+use crate::app_config::{AppType, McpApps, McpServer, MultiAppConfig};
 use crate::database::UnreadableEntry;
 use crate::error::AppError;
 use crate::mcp;
@@ -39,6 +39,97 @@ fn commits_with_db(app: &AppType) -> bool {
 }
 
 impl McpService {
+    /// 内置「预设 MCP」的固定 id。
+    ///
+    /// 该条目由 CC Switch 在每次启动时自动补齐，指向当前可执行文件的 `--mcp-control` 模式；
+    /// agent 通过它管理其余所有 MCP 服务器，而它自身不可被编辑、删除或关闭。
+    pub const BUILTIN_MCP_ID: &'static str = "ccs-mcp-manager";
+
+    /// 判断某个 id 是否指向内置预设 MCP。
+    pub fn is_builtin_id(id: &str) -> bool {
+        id == Self::BUILTIN_MCP_ID
+    }
+
+    /// 内置预设 MCP 的 stdio 连接定义：拉起当前可执行文件并进入 `--mcp-control` 模式。
+    ///
+    /// 每次校验都重新读取 `current_exe()`，因此在另一台机器导入旧路径、升级或移动安装目录后，
+    /// 下一次启动/刷新列表都会恢复成本机当前路径。
+    pub fn builtin_server_spec() -> serde_json::Value {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "cc-switch.exe".to_string());
+        serde_json::json!({
+            "type": "stdio",
+            "command": exe,
+            "args": ["--mcp-control"],
+            "env": {}
+        })
+    }
+
+    /// 构造内置预设 MCP 的完整记录。所有 MCP 应用默认开启；未安装应用的适配器会自行跳过。
+    pub fn builtin_server() -> McpServer {
+        McpServer {
+            id: Self::BUILTIN_MCP_ID.to_string(),
+            name: "CC Switch MCP 管理".to_string(),
+            server: Self::builtin_server_spec(),
+            apps: McpApps {
+                mcode: true,
+                kimi: true,
+                dsh: true,
+                workbuddy: true,
+                agy: true,
+                copilot: true,
+                codebuddy: true,
+                zcode: true,
+                qoder: true,
+                claude: true,
+                codex: true,
+                gemini: true,
+                grokbuild: true,
+                opencode: true,
+                hermes: true,
+                pi: true,
+                omp: true,
+                trae_cn: true,
+            },
+            description: Some(
+                "内置预设 MCP：Agent 可通过 ccs_mcp_* 工具管理 CC Switch 的其它 MCP 服务器（预设自身除外），并通过 ccs_skill_* 工具管理技能库（安装、卸载、按应用启停部署、同步、检查更新、发现与搜索、导入未管理技能）。"
+                    .to_string(),
+            ),
+            homepage: None,
+            docs: None,
+            tags: vec!["预设".to_string(), "内置".to_string()],
+        }
+    }
+
+    /// 启动或刷新列表时确保内置预设 MCP 存在，并指向当前可执行文件。
+    ///
+    /// 使用非严格行读取：其它 MCP 行损坏不会阻断预设补齐；预设自身损坏则用规范记录覆盖自愈。
+    /// 返回 `true` 表示记录有变化（已重新投影到各应用）。
+    pub fn ensure_builtin_server(state: &AppState) -> Result<bool, AppError> {
+        let desired = Self::builtin_server();
+        let rows = state.db.get_mcp_server_rows()?;
+        if let Some(existing) = rows.readable.get(Self::BUILTIN_MCP_ID) {
+            if Self::builtin_record_matches(existing, &desired) {
+                return Ok(false);
+            }
+        }
+
+        Self::upsert_server_inner(state, desired)?;
+        Ok(true)
+    }
+
+    /// 判断库里已有记录是否与当前机器应生成的预设记录完全一致。
+    fn builtin_record_matches(existing: &McpServer, desired: &McpServer) -> bool {
+        existing.server == desired.server
+            && existing.name == desired.name
+            && existing.apps == desired.apps
+            && existing.description == desired.description
+            && existing.homepage == desired.homepage
+            && existing.docs == desired.docs
+            && existing.tags == desired.tags
+    }
+
     /// 获取所有 MCP 服务器（统一结构）
     /// 读不出来的行不在这里，见 [`Self::list_unreadable`]。
     pub fn get_all_servers(state: &AppState) -> Result<IndexMap<String, McpServer>, AppError> {
@@ -50,11 +141,27 @@ impl McpService {
         Ok(state.db.get_mcp_server_rows()?.unreadable)
     }
 
-    /// 添加或更新 MCP 服务器
+    /// 添加或更新 MCP 服务器（内置预设受保护，不能通过此接口修改）
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
+        if Self::is_builtin_id(&server.id) {
+            return Err(AppError::McpValidation(
+                "预设 MCP 由 CC Switch 内置，不能修改".into(),
+            ));
+        }
+        Self::upsert_server_inner(state, server)
+    }
+
+    /// 添加或更新的实际实现（内部使用，绕过预设保护以便自动补齐／自愈）
+    fn upsert_server_inner(state: &AppState, server: McpServer) -> Result<(), AppError> {
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）。
-        // 别的服务器读不出来不影响；这个 id 本身读不出来就在写任何 live 之前拒绝。
-        let previous = state.db.get_mcp_server_rows()?.get(&server.id)?.cloned();
+        // 别的服务器读不出来不影响；普通 id 本身读不出来就在写任何 live 之前拒绝。
+        // 内置预设是 CC Switch 自己生成的固定记录：损坏的旧行直接按规范值覆盖自愈。
+        let rows = state.db.get_mcp_server_rows()?;
+        let previous = if Self::is_builtin_id(&server.id) {
+            rows.readable.get(&server.id).cloned()
+        } else {
+            rows.get(&server.id)?.cloned()
+        };
         let prev_apps = previous
             .as_ref()
             .map(|s| s.apps.clone())
@@ -211,6 +318,11 @@ impl McpService {
 
     /// 删除 MCP 服务器
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
+        if Self::is_builtin_id(id) {
+            return Err(AppError::McpValidation(
+                "预设 MCP 由 CC Switch 内置，不能删除".into(),
+            ));
+        }
         // 读不出来的行只删库里这一行：不知道它往各应用写过什么，不碰 live，也不写回任何东西。
         if state.db.get_unreadable_mcp_server(id)?.is_some() {
             state.db.delete_mcp_server(id)?;
@@ -347,6 +459,10 @@ impl McpService {
         app: AppType,
         enabled: bool,
     ) -> Result<(), AppError> {
+        if Self::is_builtin_id(server_id) {
+            // 预设对所有应用恒为开启：忽略关闭请求，保持「预设不可编辑」的一致性。
+            return Ok(());
+        }
         if commits_with_db(&app) {
             if let Some(server) = state.db.get_mcp_server_rows()?.get(server_id)? {
                 let spec = enabled.then_some(&server.server);
@@ -693,6 +809,27 @@ impl McpService {
             .into_readable_and_unreadable_ids();
         let mut new_count = 0;
         for server in servers.values() {
+            // 导入来源可能是另一台机器的 live 配置，其 ccs-mcp-manager 带有那台机器的
+            // 安装路径。预设只承认本机规范值：吞掉导入的连接定义，直接落库当前 exe。
+            if Self::is_builtin_id(&server.id) {
+                let missing =
+                    !existing.contains_key(&server.id) && !unreadable.contains(&server.id);
+                let canonical = Self::builtin_server();
+                let stored_is_wrong = existing
+                    .get(&server.id)
+                    .is_none_or(|saved| !Self::builtin_record_matches(saved, &canonical));
+                // 已有规范记录且来源连接定义也一致：无需写库或回写应用。
+                // 其余情况调用内部投影，既修库也覆盖来源应用里残留的旧机器路径；
+                // 导入本身虽只读，但内置预设归 CC Switch 所有，必须恢复本机规范值。
+                if missing || stored_is_wrong || server.server != canonical.server {
+                    Self::upsert_server_inner(state, canonical.clone())?;
+                }
+                existing.insert(canonical.id.clone(), canonical);
+                if missing {
+                    new_count += 1;
+                }
+                continue;
+            }
             if unreadable.contains(&server.id) {
                 log::warn!(
                     "从 {} 导入 MCP 时跳过 '{}'：库里同名的这一行读不出来",
@@ -950,5 +1087,126 @@ mod tests {
         let listed = McpService::get_all_servers(&state).unwrap();
         assert!(!listed["good"].apps.claude && listed["linked"].apps.claude);
         assert_eq!(stored(&state, "broken"), bytes);
+    }
+
+    fn isolated_home() -> (tempfile::TempDir, crate::test_support::EnvVars) {
+        let home = tempfile::tempdir().unwrap();
+        let roaming = home.path().join("AppData/Roaming");
+        let local = home.path().join("AppData/Local");
+        let xdg = home.path().join(".config");
+        for dir in [&roaming, &local, &xdg] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let dsh_home = home.path().join(".dsh");
+        std::fs::create_dir_all(&dsh_home).unwrap();
+        let env = crate::test_support::EnvVars::new()
+            .set("CC_SWITCH_TEST_HOME", home.path())
+            .set("HOME", home.path())
+            .set("USERPROFILE", home.path())
+            .set("APPDATA", &roaming)
+            .set("LOCALAPPDATA", &local)
+            .set("XDG_CONFIG_HOME", &xdg)
+            .set("DSH_HOME", &dsh_home);
+        crate::settings::reload_settings().unwrap();
+        (home, env)
+    }
+
+    fn assert_builtin_canonical(server: &McpServer) {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(server.id, McpService::BUILTIN_MCP_ID);
+        assert_eq!(server.name, "CC Switch MCP 管理");
+        assert_eq!(server.server["type"], "stdio");
+        assert_eq!(server.server["command"], exe.as_str());
+        assert_eq!(server.server["args"], serde_json::json!(["--mcp-control"]));
+        assert_eq!(server.server["env"], serde_json::json!({}));
+        assert_eq!(server.apps.enabled_apps().len(), 18);
+        assert_eq!(server.tags, ["预设", "内置"]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn builtin_mcp_is_created_on_a_fresh_device_and_pinned_first() {
+        let (_home, _env) = isolated_home();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut ordinary = server("aaa-server");
+        ordinary.name = "AAA before builtin alphabetically".into();
+        state.db.save_mcp_server(&ordinary).unwrap();
+
+        assert!(McpService::ensure_builtin_server(&state).unwrap());
+        assert!(!McpService::ensure_builtin_server(&state).unwrap());
+
+        let listed = McpService::get_all_servers(&state).unwrap();
+        assert_eq!(
+            listed.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["ccs-mcp-manager", "aaa-server"]
+        );
+        assert_builtin_canonical(&listed[McpService::BUILTIN_MCP_ID]);
+
+        // 公开写入/删除接口拒绝修改；切换接口静默忽略关闭请求，保持全应用开启。
+        assert!(McpService::upsert_server(&state, server(McpService::BUILTIN_MCP_ID)).is_err());
+        assert!(McpService::delete_server(&state, McpService::BUILTIN_MCP_ID).is_err());
+        McpService::toggle_app(&state, McpService::BUILTIN_MCP_ID, AppType::Claude, false).unwrap();
+        let after = McpService::get_all_servers(&state).unwrap();
+        assert!(after[McpService::BUILTIN_MCP_ID].apps.claude);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn imported_foreign_builtin_path_is_replaced_with_current_exe_everywhere() {
+        let (home, _env) = isolated_home();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let foreign = serde_json::json!({
+            "mcpServers": {
+                "ccs-mcp-manager": {
+                    "type": "stdio",
+                    "command": "D:\\Tools\\OtherMachine\\cc-switch.exe",
+                    "args": ["--mcp-control"],
+                    "env": {}
+                }
+            }
+        });
+        std::fs::write(
+            home.path().join(".claude.json"),
+            serde_json::to_vec(&foreign).unwrap(),
+        )
+        .unwrap();
+
+        // 模拟旧故障：导入另一台机器的 live 配置。预设不允许把外部连接定义落库，
+        // 导入本身即恢复为当前机器规范值，并把来源应用里的旧路径一并覆盖。
+        assert_eq!(
+            McpService::import_from_app(&state, &AppType::Claude).unwrap(),
+            1
+        );
+        let listed = McpService::get_all_servers(&state).unwrap();
+        assert_builtin_canonical(&listed[McpService::BUILTIN_MCP_ID]);
+        let live: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(home.path().join(".claude.json")).unwrap())
+                .unwrap();
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(
+            live["mcpServers"]["ccs-mcp-manager"]["command"],
+            exe.as_str()
+        );
+
+        // 再次显式补齐是幂等的，不会重复写库。
+        assert!(!McpService::ensure_builtin_server(&state).unwrap());
+        let listed = McpService::get_all_servers(&state).unwrap();
+        assert_eq!(
+            listed.keys().next().map(String::as_str),
+            Some(McpService::BUILTIN_MCP_ID)
+        );
+        assert_builtin_canonical(&listed[McpService::BUILTIN_MCP_ID]);
+        // 即使运行期间库里被外部写回旧路径，下一次自愈也会覆盖并按置顶顺序返回。
+        // （同时验证 ensure 的返回 true 表示确有变更，而非首次导入后的无变化。）
+        let mut stale = McpService::builtin_server();
+        stale.server["command"] = serde_json::json!("D:\\Tools\\OtherMachine\\cc-switch.exe");
+        state.db.save_mcp_server(&stale).unwrap();
+        assert!(McpService::ensure_builtin_server(&state).unwrap());
+        let healed = McpService::get_all_servers(&state).unwrap();
+        assert_eq!(
+            healed.keys().next().map(String::as_str),
+            Some(McpService::BUILTIN_MCP_ID)
+        );
+        assert_builtin_canonical(&healed[McpService::BUILTIN_MCP_ID]);
     }
 }
