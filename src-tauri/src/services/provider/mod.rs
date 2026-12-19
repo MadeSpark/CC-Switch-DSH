@@ -6022,6 +6022,284 @@ wire_api = "responses"
         .unwrap();
     }
 
+    const DSH_RELAY_TEST_ORIGIN: &str = "http://127.0.0.1:15721";
+
+    fn relay_test_provider(id: &str, name: &str, base_url: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            name.to_string(),
+            json!({
+                "name": name,
+                "api": "openai-responses",
+                "options": {
+                    "baseURL": base_url,
+                    "apiKey": format!("sk-{id}-test"),
+                    "headers": {"X-Client": "cc-switch"}
+                },
+                "models": {
+                    "test-model": {"name": "Test Model"}
+                }
+            }),
+            None,
+        )
+    }
+
+    fn init_dsh_relay_test_profiles(root: &Path) {
+        for name in ["web", "desktop"] {
+            let path = root.join("profiles").join(name).join("cordis.patch.yml");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "[]\n").unwrap();
+        }
+    }
+
+    fn write_dsh_relay_snapshot(entries: &[(&str, &str, &str)]) {
+        let snapshot = crate::services::dsh_relay::DshRelaySnapshot {
+            attached: true,
+            base_url: Some(DSH_RELAY_TEST_ORIGIN.to_string()),
+            providers: entries
+                .iter()
+                .map(|(id, original, relay)| crate::services::dsh_relay::DshRelayProvider {
+                    provider_id: id.to_string(),
+                    name: id.to_string(),
+                    original_base_url: Some(original.to_string()),
+                    relay_base_url: Some(relay.to_string()),
+                    relayed: true,
+                })
+                .collect(),
+        };
+        let path = crate::services::dsh_relay::state_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, serde_json::to_string_pretty(&snapshot).unwrap()).unwrap();
+    }
+
+    fn dsh_base_url(provider: &Provider) -> &str {
+        provider
+            .settings_config
+            .pointer("/options/baseURL")
+            .and_then(Value::as_str)
+            .unwrap()
+    }
+
+    /// 回归：4.0.52-dsh.2 在路由生效中把原生文件里的本机中转地址当成上游写回数据库，
+    /// 列表、编辑框和后续保存都拿到中转地址。真实原生文件仍指向中转、数据库已被旧版本污染时，
+    /// 一次 list 必须恢复账本里的上游并修好数据库，且不能改动 live 路由。
+    #[test]
+    #[serial]
+    fn dsh_list_restores_upstream_and_heals_database_poisoned_by_relay_url() {
+        with_test_home(|state, home| -> Result<(), AppError> {
+            let _dsh_home = EnvVars::new().set("DSH_HOME", home.join(".dsh"));
+            init_dsh_relay_test_profiles(&home.join(".dsh"));
+            let original = "https://alpha.upstream.example/v1";
+            let relay = format!("{DSH_RELAY_TEST_ORIGIN}/dsh/alpha");
+            assert!(ProviderService::add(
+                state,
+                AppType::Dsh,
+                relay_test_provider("alpha", "Alpha", original),
+                true,
+            )?);
+
+            // 复现旧版接管后的真实状态：live 与数据库都被写成中转地址，只有账本保存着上游。
+            let mut native = crate::dsh_config::get_providers()?;
+            native.get_mut("alpha").unwrap()["options"]["baseURL"] = json!(relay);
+            crate::dsh_config::set_provider("alpha", native["alpha"].clone())?;
+            let mut poisoned = state
+                .db
+                .get_provider_by_id("alpha", &AppType::Dsh)?
+                .expect("saved alpha");
+            poisoned.settings_config["options"]["baseURL"] = json!(relay);
+            state.db.save_provider(&AppType::Dsh, &poisoned)?;
+            write_dsh_relay_snapshot(&[("alpha", original, &relay)]);
+            assert_eq!(
+                crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"],
+                json!(relay),
+                "fixture must start with the real DSH file pointing at the local relay"
+            );
+            assert_eq!(
+                dsh_base_url(
+                    &state
+                        .db
+                        .get_provider_by_id("alpha", &AppType::Dsh)?
+                        .unwrap()
+                ),
+                relay,
+                "fixture must start with the database poisoned like dsh.2"
+            );
+
+            let listed = ProviderService::list(state, AppType::Dsh)?;
+            assert_eq!(listed["alpha"].name, "Alpha");
+            assert_eq!(dsh_base_url(&listed["alpha"]), original);
+            assert_eq!(
+                dsh_base_url(
+                    &state
+                        .db
+                        .get_provider_by_id("alpha", &AppType::Dsh)?
+                        .unwrap()
+                ),
+                original,
+                "list must persist the repaired canonical upstream"
+            );
+            assert_eq!(
+                crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"],
+                json!(relay),
+                "display repair must never rewrite the relayed live address"
+            );
+            assert!(crate::services::dsh_relay::read_snapshot().attached);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 回归：接管期间新增、改上游、旧表单回传中转地址都保持数据库存原始地址、live 写当前中转；
+    /// 更新会刷新真实转发目标；删除供应商同时清掉账本和转发目标，不留下幽灵路由。
+    #[test]
+    #[serial]
+    fn dsh_routed_crud_keeps_upstream_and_wire_addresses_separate() {
+        with_test_home(|state, home| -> Result<(), AppError> {
+            let _dsh_home = EnvVars::new().set("DSH_HOME", home.join(".dsh"));
+            init_dsh_relay_test_profiles(&home.join(".dsh"));
+            write_dsh_relay_snapshot(&[]);
+            let alpha_old = "https://alpha-old.upstream.example/v1";
+            let alpha_new = "https://alpha-new.upstream.example/v1";
+            let beta_original = "https://beta.upstream.example/v1";
+            let alpha_relay = format!("{DSH_RELAY_TEST_ORIGIN}/dsh/alpha");
+            let beta_relay = format!("{DSH_RELAY_TEST_ORIGIN}/dsh/beta");
+
+            // 新增：live 立即被接管，而不是绕开本地代理直连。数据库与账本都记真实上游。
+            assert!(ProviderService::add(
+                state,
+                AppType::Dsh,
+                relay_test_provider("alpha", "Alpha", alpha_old),
+                true,
+            )?);
+            assert_eq!(
+                crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"],
+                json!(alpha_relay)
+            );
+            let added = state
+                .db
+                .get_provider_by_id("alpha", &AppType::Dsh)?
+                .unwrap();
+            assert_eq!(dsh_base_url(&added), alpha_old);
+            assert_eq!(
+                crate::services::dsh_relay::relay_target("alpha").unwrap().base_url,
+                alpha_old
+            );
+
+            // 编辑：用户把上游改成新地址；数据库存新上游，DSH 仍只能看到当前端口的中转。
+            let mut edited = added.clone();
+            edited.name = "Alpha Updated".to_string();
+            edited.settings_config["name"] = json!("Alpha Updated");
+            edited.settings_config["options"]["baseURL"] = json!(alpha_new);
+            assert!(ProviderService::update(state, AppType::Dsh, None, edited)?);
+            let saved = state
+                .db
+                .get_provider_by_id("alpha", &AppType::Dsh)?
+                .unwrap();
+            assert_eq!(dsh_base_url(&saved), alpha_new);
+            assert_eq!(
+                crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"],
+                json!(alpha_relay),
+                "editing upstream must not bypass relay takeover"
+            );
+            let ledger = crate::services::dsh_relay::read_snapshot();
+            let alpha_entry = ledger
+                .providers
+                .iter()
+                .find(|entry| entry.provider_id == "alpha")
+                .unwrap();
+            assert_eq!(alpha_entry.original_base_url.as_deref(), Some(alpha_new));
+            assert_eq!(alpha_entry.relay_base_url.as_deref(), Some(alpha_relay.as_str()));
+            assert_eq!(alpha_entry.name, "Alpha Updated");
+            assert_eq!(
+                crate::services::dsh_relay::relay_target("alpha").unwrap().base_url,
+                alpha_new,
+                "proxy target must follow the edited upstream"
+            );
+            for profile in ["web", "desktop"] {
+                let text = fs::read_to_string(
+                    home.join(".dsh").join("profiles").join(profile).join("cordis.patch.yml"),
+                )
+                .unwrap();
+                assert!(text.contains(&alpha_relay), "{profile} must use relay");
+                assert!(!text.contains(alpha_old) && !text.contains(alpha_new));
+            }
+
+            // 旧表单或旧 UI 仍把中转地址回传：认得出它不是上游，数据库保持真实地址，
+            // live 用账本当前端口而不是旧端口。
+            let mut stale_payload = saved.clone();
+            stale_payload.settings_config["options"]["baseURL"] =
+                json!("http://127.0.0.1:19999/dsh/alpha");
+            assert!(ProviderService::update(state, AppType::Dsh, None, stale_payload)?);
+            let after_stale = state
+                .db
+                .get_provider_by_id("alpha", &AppType::Dsh)?
+                .unwrap();
+            assert_eq!(dsh_base_url(&after_stale), alpha_new);
+            assert_eq!(
+                crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"],
+                json!(alpha_relay)
+            );
+
+            // 继续在接管中新增第二家，并确认列表展示两家真实上游、数据库均未被污染。
+            assert!(ProviderService::add(
+                state,
+                AppType::Dsh,
+                relay_test_provider("beta", "Beta", beta_original),
+                true,
+            )?);
+            assert_eq!(
+                crate::dsh_config::get_providers()?["beta"]["options"]["baseURL"],
+                json!(beta_relay)
+            );
+            assert_eq!(
+                crate::services::dsh_relay::relay_target("beta").unwrap().base_url,
+                beta_original
+            );
+            let listed = ProviderService::list(state, AppType::Dsh)?;
+            assert_eq!(dsh_base_url(&listed["alpha"]), alpha_new);
+            assert_eq!(dsh_base_url(&listed["beta"]), beta_original);
+            for id in ["alpha", "beta"] {
+                let row = state
+                    .db
+                    .get_provider_by_id(id, &AppType::Dsh)?
+                    .unwrap();
+                assert!(!crate::services::dsh_relay::is_relay_url(dsh_base_url(&row)));
+            }
+            assert_eq!(
+                crate::services::dsh_relay::read_snapshot()
+                    .providers
+                    .iter()
+                    .map(|entry| entry.provider_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["alpha", "beta"]
+            );
+
+            // 删除只移除被删的那一家，不误伤仍在接管的 alpha。
+            ProviderService::delete(state, AppType::Dsh, "beta")?;
+            let native_after_delete = crate::dsh_config::get_providers()?;
+            assert!(native_after_delete.contains_key("alpha"));
+            assert!(!native_after_delete.contains_key("beta"));
+            assert!(state
+                .db
+                .get_provider_by_id("beta", &AppType::Dsh)?
+                .is_none());
+            assert!(!crate::services::dsh_relay::read_snapshot()
+                .providers
+                .iter()
+                .any(|entry| entry.provider_id == "beta"));
+            assert!(crate::services::dsh_relay::relay_target("beta").is_none());
+            assert_eq!(
+                crate::services::dsh_relay::relay_target("alpha").unwrap().base_url,
+                alpha_new
+            );
+            assert!(crate::dsh_config::get_providers()?["alpha"]["options"]["baseURL"]
+                .as_str()
+                .is_some_and(crate::services::dsh_relay::is_relay_url));
+            Ok(())
+        })
+        .unwrap();
+    }
+
 }
 
 impl ProviderService {
@@ -6166,7 +6444,7 @@ impl ProviderService {
             app_type,
             AppType::Mcode | AppType::Kimi | AppType::Dsh | AppType::Codebuddy
         ) {
-            let native = match app_type {
+            let mut native = match app_type {
                 AppType::Dsh => crate::dsh_config::get_providers()?,
                 AppType::Kimi => crate::kimi_config::get_providers()?,
                 AppType::Codebuddy => crate::codebuddy_config::get_providers()?,
@@ -6180,6 +6458,90 @@ impl ProviderService {
                     return Ok(state.db.get_provider_rows(&app_type)?.readable);
                 }
             };
+            if app_type == AppType::Dsh {
+                // DSH relay rewrites the native file to http://127.0.0.1:<port>/dsh/<id>. That wire
+                // address is runtime plumbing, never the user's upstream. Restore the original from
+                // the relay ledger before merging/displaying, and persist the repaired value: builds
+                // before this fix copied the wire URL straight into CC Switch's database.
+                let relay_snapshot = crate::services::dsh_relay::read_snapshot();
+                let mut unresolved_native = Vec::new();
+                for (id, config) in native.iter_mut() {
+                    let Some(base_url) = config
+                        .pointer("/options/baseURL")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                    else {
+                        continue;
+                    };
+                    if !crate::services::dsh_relay::is_relay_url(&base_url) {
+                        continue;
+                    }
+                    let fallback = saved.get(id).and_then(|provider| {
+                        provider
+                            .settings_config
+                            .pointer("/options/baseURL")
+                            .and_then(Value::as_str)
+                    });
+                    match crate::services::dsh_relay::canonical_upstream_base_url(
+                        &relay_snapshot,
+                        id,
+                        &base_url,
+                        fallback,
+                    ) {
+                        Some(original) => {
+                            if let Some(options) = config.get_mut("options").and_then(Value::as_object_mut) {
+                                options.insert("baseURL".to_string(), Value::String(original));
+                            }
+                        }
+                        None => {
+                            log::warn!("[DSH-Relay] 原生配置里的供应商 `{id}` 指向中转地址，但账本/数据库都没有可恢复的原始地址；不把它当作上游展示或保存");
+                            unresolved_native.push(id.clone());
+                        }
+                    }
+                }
+                native.retain(|id, _| !unresolved_native.contains(id));
+
+                // Also repair rows already poisoned by an older build, including DB-only rows
+                // temporarily removed from DSH. Unknown rows are hidden from this snapshot rather
+                // than shown with a local relay URL as if it were their upstream; the row itself
+                // is left intact for recovery/self-check.
+                let mut unresolved_saved = Vec::new();
+                for (id, provider) in saved.iter_mut() {
+                    let Some(base_url) = provider
+                        .settings_config
+                        .pointer("/options/baseURL")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                    else {
+                        continue;
+                    };
+                    if !crate::services::dsh_relay::is_relay_url(&base_url) {
+                        continue;
+                    }
+                    match crate::services::dsh_relay::canonical_upstream_base_url(
+                        &relay_snapshot,
+                        id,
+                        &base_url,
+                        None,
+                    ) {
+                        Some(original) => {
+                            if let Some(options) = provider
+                                .settings_config
+                                .get_mut("options")
+                                .and_then(Value::as_object_mut)
+                            {
+                                options.insert("baseURL".to_string(), Value::String(original));
+                            }
+                            state.db.save_provider(&app_type, provider)?;
+                        }
+                        None => {
+                            log::warn!("[DSH-Relay] 数据库里的供应商 `{id}` 被旧版本写成了中转地址，但账本没有可恢复的原始地址；暂不把该行当作上游返回");
+                            unresolved_saved.push(id.clone());
+                        }
+                    }
+                }
+                saved.retain(|id, _| !unresolved_saved.contains(id));
+            }
             let nicknames = if app_type == AppType::Kimi {
                 crate::services::kimi_oauth::account_nicknames()
             } else {
@@ -6347,19 +6709,88 @@ impl ProviderService {
         create: bool,
     ) -> Result<bool, AppError> {
         if matches!(app_type, AppType::Dsh) {
-            return if write_live {
-                crate::dsh_config::save_and_commit(
-                    &provider.id,
-                    Some(provider.settings_config.clone()),
-                    create,
-                    || {
-                        state.db.save_provider(app_type, provider)?;
-                        Ok(true)
-                    },
-                )
-            } else {
-                state.db.save_provider(app_type, provider)?;
-                Ok(true)
+            // CC Switch owns the upstream URL in its database; DSH's file gets the wire URL.
+            // During relay takeover that wire URL is the local /dsh/<id> endpoint. Writing the
+            // user's upstream straight to the file would bypass the relay, while writing the wire
+            // URL to the row would poison the canonical address (the bug this split fixes).
+            let mut canonical = provider.clone();
+            let mut live_config = provider.settings_config.clone();
+            let mut routed: Option<crate::services::dsh_relay::PreparedBaseUrl> = None;
+            if let Some(desired) = live_config
+                .pointer("/options/baseURL")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                if write_live {
+                    let route = crate::services::dsh_relay::prepare_base_url_for_write(
+                        &canonical.id,
+                        &canonical.name,
+                        &desired,
+                    )
+                    .map_err(AppError::InvalidInput)?;
+                    if let Some(options) = canonical
+                        .settings_config
+                        .get_mut("options")
+                        .and_then(Value::as_object_mut)
+                    {
+                        options.insert(
+                            "baseURL".to_string(),
+                            Value::String(route.original.clone()),
+                        );
+                    }
+                    if let Some(options) = live_config.get_mut("options").and_then(Value::as_object_mut) {
+                        options.insert("baseURL".to_string(), Value::String(route.live.clone()));
+                    }
+                    routed = Some(route);
+                } else if crate::services::dsh_relay::is_relay_url(&desired) {
+                    // Saving a DB-only row never touches DSH and must not register a target. It
+                    // still must not persist a relay URL as its upstream (e.g. an old UI payload).
+                    let original = crate::services::dsh_relay::canonical_upstream_base_url(
+                        &crate::services::dsh_relay::read_snapshot(),
+                        &canonical.id,
+                        &desired,
+                        None,
+                    )
+                    .ok_or_else(|| {
+                        AppError::InvalidInput(format!(
+                            "供应商 `{}` 的地址是本机 DSH 中转地址，但账本里没有可恢复的原始地址，已取消保存",
+                            canonical.id
+                        ))
+                    })?;
+                    if let Some(options) = canonical
+                        .settings_config
+                        .get_mut("options")
+                        .and_then(Value::as_object_mut)
+                    {
+                        options.insert("baseURL".to_string(), Value::String(original));
+                    }
+                }
+            }
+            if !write_live {
+                state.db.save_provider(app_type, &canonical)?;
+                return Ok(true);
+            }
+            let outcome = crate::dsh_config::save_and_commit(
+                &canonical.id,
+                Some(live_config),
+                create,
+                || {
+                    state.db.save_provider(app_type, &canonical)?;
+                    Ok(true)
+                },
+            );
+            return match outcome {
+                Ok(saved) => Ok(saved),
+                Err(error) => {
+                    if let Some(mut route) = routed {
+                        if let Err(rollback) = route.rollback_routing() {
+                            return Err(AppError::Message(format!(
+                                "{error}; 恢复 DSH 中转账本失败，请在「DSH 中转」中重新接管：{rollback}"
+                            )));
+                        }
+                    }
+                    Err(error)
+                }
             };
         }
         if app_type == &AppType::Copilot {
@@ -7520,9 +7951,13 @@ impl ProviderService {
             return pi::delete(state, id);
         }
         if matches!(app_type, AppType::Dsh) {
-            return crate::dsh_config::save_and_commit(id, None, false, || {
+            crate::dsh_config::save_and_commit(id, None, false, || {
                 state.db.delete_provider(&app_type, id)
-            });
+            })?;
+            if let Err(error) = crate::services::dsh_relay::forget_provider_route(id) {
+                log::warn!("[DSH-Relay] 删除供应商 `{id}` 后清理中转账本失败: {error}");
+            }
+            return Ok(());
         }
         if app_type == AppType::Copilot {
             // 官方卡不在文件里；自带模型卡连同 providers.json 里的条目一起删（默认那家拒绝）。
@@ -7746,13 +8181,17 @@ impl ProviderService {
             return Err(Self::codebuddy_official_not_a_model());
         }
         if app_type == AppType::Dsh {
-            return crate::dsh_config::save_and_commit(id, None, false, || {
+            crate::dsh_config::save_and_commit(id, None, false, || {
                 if let Some(mut provider) = state.db.get_provider_by_id(id, &app_type)? {
                     Self::set_provider_live_config_managed(&mut provider, false);
                     state.db.save_provider(&app_type, &provider)?;
                 }
                 Ok(())
-            });
+            })?;
+            if let Err(error) = crate::services::dsh_relay::forget_provider_route(id) {
+                log::warn!("[DSH-Relay] 从 DSH 移除供应商 `{id}` 后清理中转账本失败: {error}");
+            }
+            return Ok(());
         }
         if app_type == AppType::Copilot {
             if state
@@ -7966,12 +8405,9 @@ impl ProviderService {
         if app_type == AppType::Dsh {
             let mut provider = _provider.clone();
             Self::set_provider_live_config_managed(&mut provider, true);
-            crate::dsh_config::save_and_commit(
-                id,
-                Some(provider.settings_config.clone()),
-                false,
-                || state.db.save_provider(&app_type, &provider),
-            )?;
+            // Enabling a saved DSH provider writes the native file through the same relay-aware
+            // path as adding/editing it; otherwise it would escape takeover as a direct URL.
+            Self::save_native_provider(state, &app_type, &provider, true, false)?;
             return Ok(SwitchResult::default());
         }
         if app_type == AppType::Kimi {

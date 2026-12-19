@@ -1150,6 +1150,27 @@ pub fn recorded_original(provider_id: &str) -> Option<String> {
     ledger_original(&read_snapshot(), provider_id)
 }
 
+/// 把从 DSH 原生配置读到的 `baseURL` 还原成用户在 CC Switch 里看到和编辑的上游地址。
+///
+/// 接管期间原生文件里是 `/dsh/<id>`。展示、编辑和落库前都必须先换回账本里的原始地址；
+/// 只有确认是直连地址时才原样返回。账本缺失时可用数据库里已有的直连地址兜底，但绝不把
+/// 另一个中转地址当上游。查不到返回 `None`，由调用方拒绝把中转地址写进数据库。
+pub fn canonical_upstream_base_url(
+    snapshot: &DshRelaySnapshot,
+    provider_id: &str,
+    live_base_url: &str,
+    fallback: Option<&str>,
+) -> Option<String> {
+    let live_base_url = live_base_url.trim();
+    if live_base_url.is_empty() {
+        return None;
+    }
+    if !is_relay_url(live_base_url) {
+        return Some(live_base_url.to_string());
+    }
+    ledger_original(snapshot, provider_id).or_else(|| fallback.and_then(direct_url))
+}
+
 /// 设置页要的完整状态：接管标记 + **当前 DSH 里所有供应商的现状**。
 ///
 /// 读失败不会报错（设置页只是展示），但会保留上一次算出来的转发目标表。
@@ -2083,6 +2104,95 @@ fn plan_redirect(
         }),
     }
     Some(relay_base_url)
+}
+
+/// 一次待落盘的供应商地址修改：上游规范值、真正写进 DSH 的值，以及失败时恢复账本所需的旧快照。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedBaseUrl {
+    /// 应保存进 CC Switch 数据库并展示给用户的原始上游地址。
+    pub original: String,
+    /// 应写进 DSH 原生配置的地址：接管期间是当前端口的中转地址，否则与 `original` 相同。
+    pub live: String,
+    previous: Option<DshRelaySnapshot>,
+}
+
+impl PreparedBaseUrl {
+    /// DSH 原生文件写入或数据库提交失败时撤销账本更新，避免代理继续按一次未保存的修改转发。
+    pub fn rollback_routing(&mut self) -> Result<(), String> {
+        let Some(previous) = self.previous.clone() else {
+            return Ok(());
+        };
+        write_snapshot(&previous)?;
+        self.previous = None;
+        refresh_targets();
+        Ok(())
+    }
+}
+
+/// 新增或编辑 DSH 供应商前准备地址：接管期间先登记原始地址，再返回应写入原生配置的中转地址。
+///
+/// 调用方必须先把 `original` 写进数据库行，把 `live` 写进 DSH；若随后任一步失败，应调用
+/// [`PreparedBaseUrl::rollback_routing`]。这里不再把「登记失败」当作可忽略错误：接管时若悄悄
+/// 写入直连地址会绕过代理，写入旧中转地址或把中转地址保存成上游则会污染配置。
+///
+/// 未接管时只做规范化和防污染校验，不改账本。
+pub fn prepare_base_url_for_write(
+    provider_id: &str,
+    name: &str,
+    desired_base_url: &str,
+) -> Result<PreparedBaseUrl, String> {
+    let desired = desired_base_url.trim();
+    if desired.is_empty() {
+        return Err("供应商 API 地址不能为空".to_string());
+    }
+    let previous = read_snapshot();
+    if !previous.attached {
+        if is_relay_url(desired) {
+            return Err(format!(
+                "供应商 `{provider_id}` 的地址是本机 DSH 中转地址，当前未接管，不能把它保存成上游地址；请填写供应商的原始 API 地址"
+            ));
+        }
+        return Ok(PreparedBaseUrl {
+            original: desired.to_string(),
+            live: desired.to_string(),
+            previous: None,
+        });
+    }
+
+    let mut next = previous.clone();
+    let live = plan_redirect(&mut next, provider_id, name, desired).ok_or_else(|| {
+        format!(
+            "DSH 中转已启用，但无法为供应商 `{provider_id}` 确定原始地址或当前中转地址，已取消保存"
+        )
+    })?;
+    let original = next
+        .providers
+        .iter()
+        .find(|entry| entry.provider_id == provider_id)
+        .and_then(|entry| entry.original_base_url.as_deref())
+        .and_then(direct_url)
+        .ok_or_else(|| format!("DSH 中转账本里没有供应商 `{provider_id}` 可用的原始地址，已取消保存"))?;
+    write_snapshot(&next).map_err(|error| format!("记录 DSH 原始地址失败，已取消保存：{error}"))?;
+    refresh_targets();
+    Ok(PreparedBaseUrl {
+        original,
+        live,
+        previous: Some(previous),
+    })
+}
+
+/// 供应商从 DSH 原生配置移除后，同时删除它的中转账本条目和内存转发目标。
+/// 这样路由不会继续把请求转给一个用户已经删除的供应商；之后的 detach 也不会再尝试恢复它。
+pub fn forget_provider_route(provider_id: &str) -> Result<(), String> {
+    let mut snapshot = read_snapshot();
+    let before = snapshot.providers.len();
+    snapshot.providers.retain(|entry| entry.provider_id != provider_id);
+    if snapshot.providers.len() == before {
+        return Ok(());
+    }
+    write_snapshot(&snapshot)?;
+    refresh_targets();
+    Ok(())
 }
 
 async fn ensure_running(proxy_service: &ProxyService) -> Result<ProxyStatus, String> {
