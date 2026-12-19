@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { useForm } from "react-hook-form";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useCallback,
+  useRef,
+  type ComponentProps,
+} from "react";
+import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -12,13 +19,20 @@ import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
-import { providersApi, type AppId, type ManagedAuthProvider } from "@/lib/api";
+import { providersApi, type AppId, type AuthCenterTarget } from "@/lib/api";
 import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import {
   overlayClaudeProviderFields,
   withClaudeGatewayDefaults,
 } from "@/utils/claudeEditorOverlay";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { AgyConfigEditor } from "./AgyConfigEditor";
+import {
+  AGY_LIVE_CONFIG_KEY,
+  agyLiveConfigText,
+  parseAgyLiveConfig,
+  useAgyLiveConfig,
+} from "./hooks/useAgyLiveConfig";
 import type {
   ProviderCategory,
   ProviderMeta,
@@ -39,10 +53,12 @@ import {
   codexProviderPresets,
   type CodexProviderPreset,
 } from "@/config/codexProviderPresets";
+import { agyPresetSettings } from "@/config/agyPresetModels";
 import {
   geminiProviderPresets,
   type GeminiProviderPreset,
 } from "@/config/geminiProviderPresets";
+import { usesGeminiStyleForm } from "@/config/appConfig";
 import {
   opencodeProviderPresets,
   type OpenCodeProviderPreset,
@@ -50,6 +66,7 @@ import {
 import {
   openclawProviderPresets,
   rebaseOpenClawSuggestedDefaults,
+  savedOpenClawModelIds,
   type OpenClawProviderPreset,
   type OpenClawSuggestedDefaults,
 } from "@/config/openclawProviderPresets";
@@ -57,27 +74,33 @@ import {
   hermesProviderPresets,
   type HermesProviderPreset,
 } from "@/config/hermesProviderPresets";
+import { isHermesBuiltinProviderId } from "@/config/hermesBuiltinProviderIds";
 import {
-  getDeepSeekHarnessPresetEntries,
-  type DeepSeekHarnessProviderPreset,
-} from "@/config/deepseekHarnessProviderPresets";
+  zcodeProviderPresets,
+  type ZCodeProviderPreset,
+} from "@/config/zcodeProviderPresets";
 import { OpenCodeFormFields } from "./OpenCodeFormFields";
 import { OpenClawFormFields } from "./OpenClawFormFields";
 import { HermesFormFields } from "./HermesFormFields";
-import { DeepSeekHarnessFormFields } from "./DeepSeekHarnessFormFields";
+import { ZCodeFormFields } from "./ZCodeFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import {
   applyTemplateValues,
+  getApiKeyFromConfig,
   hasApiKeyField,
 } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
+import {
+  BillingMultiplierField,
+  isValidBillingMultiplier,
+} from "./BillingMultiplierField";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
   setCodexWireApi,
   extractCodexModelName,
   setCodexModelName as setCodexModelNameInConfig,
-} from "@/utils/providerConfigUtils";
+} from "@/utils/codexConfigUtils";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
@@ -87,6 +110,10 @@ import { Label } from "@/components/ui/label";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
+import {
+  toClaudeReasoningEffortChoice,
+  type ClaudeReasoningEffortChoice,
+} from "./ClaudeReasoningEffortField";
 import type { DirectModeFormatNotice } from "./shared";
 import {
   claudeStackModelsFromEnv,
@@ -100,8 +127,23 @@ import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { CodexFormFields } from "./CodexFormFields";
 import { GeminiFormFields } from "./GeminiFormFields";
-import { McodeProviderForm } from "./McodeProviderForm";
+import { KimiProviderForm } from "./KimiProviderForm";
+import { QoderProviderForm } from "./QoderProviderForm";
 import { TraeCnProviderForm } from "./TraeCnProviderForm";
+import { CopilotProviderForm } from "./CopilotProviderForm";
+import { AgyAccountSelect } from "./AgyOAuthSection";
+import {
+  AGY_MODEL_ISSUE_KEYS,
+  AgyGatewayFields,
+  agyGatewayFromSettings,
+  agyGatewayIssue,
+  agyGatewayToSettings,
+  type AgyGatewayDraft,
+} from "./AgyGatewayFields";
+import { ClaudeAccountSelect } from "./ClaudeOfficialSection";
+import { McodeProviderForm } from "./McodeProviderForm";
+import { WorkBuddyProviderForm } from "./WorkBuddyProviderForm";
+import { CodebuddyProviderForm } from "./CodebuddyProviderForm";
 import { PiProviderForm } from "./PiProviderForm";
 import { OmoFormFields } from "./OmoFormFields";
 import { parseOmoOtherFieldsObject } from "@/types/omo";
@@ -124,7 +166,7 @@ import {
   useOmoDraftState,
   useOpenclawFormState,
   useHermesFormState,
-  useDeepSeekHarnessFormState,
+  useZcodeFormState,
   useCopilotAuth,
   useCodexOauth,
   useXaiOauth,
@@ -139,18 +181,20 @@ import {
   hasNativeOpencodeDefinition,
   isNativeOpencodeConfig,
 } from "./helpers/opencodeFormUtils";
+import { normalizeProviderKey } from "./helpers/providerKey";
 import { HERMES_DEFAULT_CONFIG } from "./hooks/useHermesFormState";
+import { ZCODE_DEFAULT_CONFIG } from "./hooks/useZcodeFormState";
 import {
-  DSH_CUSTOM_DEFAULT_CONFIG,
-  findDshReasoningIssueInConfig,
-  isValidCredentialRef,
-  pruneDshModelRows,
-} from "./helpers/deepseekHarnessFormUtils";
-import { resolveManagedAccountId } from "@/lib/authBinding";
+  canSwitchAgyAccount,
+  resolveManagedAccountId,
+} from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
-import { useDshCurrentState } from "@/lib/query/dsh";
+import { useZcodeLiveProviderIds } from "@/hooks/useZcode";
+import { useProvidersQuery } from "@/lib/query/queries";
 import { resolveCodexOfficialIdentity } from "@/utils/providerCapabilities";
+import { normalizeEnabledCodexChatEffortParam } from "./helpers/codexChatReasoning";
+import { appHas } from "@/config/appSpecs";
 
 type PresetEntry = {
   id: string;
@@ -161,7 +205,7 @@ type PresetEntry = {
     | OpenCodeProviderPreset
     | OpenClawProviderPreset
     | HermesProviderPreset
-    | DeepSeekHarnessProviderPreset;
+    | ZCodeProviderPreset;
 };
 
 function getPresetProviderType(
@@ -209,6 +253,9 @@ export const normalizeCodexCatalogModelsForSave = (
       model,
       ...(displayName ? { displayName } : {}),
       ...(contextWindow && contextWindow > 0 ? { contextWindow } : {}),
+      ...(typeof item.fast === "boolean" ? { fast: item.fast } : {}),
+      ...(typeof item.lite === "boolean" ? { lite: item.lite } : {}),
+      ...(item.toolMode ? { toolMode: item.toolMode } : {}),
       // Native Responses profile overrides (ignored by the chat/proxy profile).
       ...(typeof item.supportsParallelToolCalls === "boolean"
         ? { supportsParallelToolCalls: item.supportsParallelToolCalls }
@@ -253,7 +300,7 @@ const normalizeCodexChatReasoningForSave = (
       ? (value?.thinkingParam ?? "thinking")
       : "none",
     effortParam: supportsEffort
-      ? (value?.effortParam ?? "reasoning_effort")
+      ? normalizeEnabledCodexChatEffortParam(value?.effortParam)
       : "none",
     effortValueMode: supportsEffort
       ? (value?.effortValueMode ?? "passthrough")
@@ -261,9 +308,6 @@ const normalizeCodexChatReasoningForSave = (
     outputFormat: value?.outputFormat ?? "auto",
   };
 };
-
-const normalizeProviderKey = (value: string) =>
-  value.toLowerCase().replace(/[^a-z0-9-]/g, "");
 
 /**
  * 表单里的 Stack 模型列表：行里配了就用它（空列表是用户清空了），没配是 `null`（跟着模型
@@ -299,9 +343,11 @@ export interface ProviderFormProps {
   onCancel: () => void;
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
-  onManageAuthAccounts?: (target: ManagedAuthProvider) => void;
+  onManageAuthAccounts?: (target: AuthCenterTarget) => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
   onSubmitReadyChange?: (isReady: boolean) => void;
+  /** Native account login supplies its own actions instead of the provider-save footer. */
+  onAccountLoginChange?: (accountLogin: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -335,10 +381,30 @@ export interface ProviderFormProps {
   onStackLayoutChange?: (stackLayout: boolean) => void;
 }
 
+/**
+ * Codex 配置编辑器要显示供应商名称。名称用 useWatch 在这里读：在 ProviderForm 里
+ * form.watch("name") 会让整张表单跟着名称框的每次按键重渲染。
+ */
+function CodexConfigEditorWithName({
+  control,
+  ...props
+}: Omit<ComponentProps<typeof CodexConfigEditor>, "providerName"> & {
+  control: Control<ProviderFormData>;
+}) {
+  const providerName = useWatch({ control, name: "name" });
+  return <CodexConfigEditor {...props} providerName={providerName} />;
+}
+
 export function ProviderForm(props: ProviderFormProps) {
-  if (props.appId === "mcode") return <McodeProviderForm {...props} />;
+  if (props.appId === "kimi") return <KimiProviderForm {...props} />;
+  if (props.appId === "qoder") return <QoderProviderForm {...props} />;
   if (props.appId === "trae-cn") return <TraeCnProviderForm {...props} />;
-  if (props.appId === "pi") {
+  if (props.appId === "copilot") return <CopilotProviderForm {...props} />;
+  if (props.appId === "mcode" || props.appId === "dsh")
+    return <McodeProviderForm {...props} />;
+  if (props.appId === "workbuddy") return <WorkBuddyProviderForm {...props} />;
+  if (props.appId === "codebuddy") return <CodebuddyProviderForm {...props} />;
+  if (appHas(props.appId, "piFamily")) {
     return <PiProviderForm {...props} />;
   }
   if (props.appId === "claude-desktop") {
@@ -431,7 +497,19 @@ function ProviderFormFull({
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
 
+  // 上面各个 state 的初始值已经按 initialData 算好；这里只在之后 initialData 换了时重新同步。
+  // 挂载时再设一遍会因为新建的 {} / [] 让整张表单多渲染一轮（打开编辑页卡顿的一部分）。
+  const stateSyncedFor = useRef({ appId, initialData, supportsFullUrl });
   useEffect(() => {
+    const synced = stateSyncedFor.current;
+    if (
+      synced.appId === appId &&
+      synced.initialData === initialData &&
+      synced.supportsFullUrl === supportsFullUrl
+    ) {
+      return;
+    }
+    stateSyncedFor.current = { appId, initialData, supportsFullUrl };
     setSelectedPresetId(initialData ? null : "custom");
     setActivePreset(null);
 
@@ -451,8 +529,12 @@ function ProviderFormFull({
     setHasValidCodexOfficialSelection(true);
     setCodexFastMode(initialData?.meta?.codexFastMode ?? false);
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
+    setClaudeReasoningEffort(
+      toClaudeReasoningEffortChoice(initialData?.meta?.claudeReasoningEffort),
+    );
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
+    setBillingMultiplier(initialData?.meta?.billingMultiplier ?? "");
     setLocalProxyHeadersOverride(
       formatRequestOverrideObject(
         initialData?.meta?.localProxyRequestOverrides?.headers,
@@ -487,7 +569,7 @@ function ProviderFormFull({
             )
           : appId === "codex"
             ? CODEX_DEFAULT_CONFIG
-            : appId === "gemini"
+            : usesGeminiStyleForm(appId)
               ? GEMINI_DEFAULT_CONFIG
               : appId === "opencode"
                 ? OPENCODE_DEFAULT_CONFIG
@@ -495,8 +577,8 @@ function ProviderFormFull({
                   ? OPENCLAW_DEFAULT_CONFIG
                   : appId === "hermes"
                     ? HERMES_DEFAULT_CONFIG
-                    : appId === "deepseek-harness"
-                      ? JSON.stringify(DSH_CUSTOM_DEFAULT_CONFIG, null, 2)
+                    : appId === "zcode"
+                      ? ZCODE_DEFAULT_CONFIG
                       : CLAUDE_DEFAULT_CONFIG,
       icon: initialData?.icon ?? "",
       iconColor: initialData?.iconColor ?? "",
@@ -513,8 +595,19 @@ function ProviderFormFull({
 
   const handleSettingsConfigChange = useCallback(
     (config: string) => {
+      if (form.getValues("settingsConfig") === config) {
+        return;
+      }
       form.setValue("settingsConfig", config);
     },
+    [form],
+  );
+
+  // Event handlers must read the current settingsConfig instead of rebuilding
+  // JSON from a render-time snapshot: the JSON editor writes through
+  // form.setValue, and a snapshot taken during render can predate those edits.
+  const getSettingsConfig = useCallback(
+    () => form.getValues("settingsConfig"),
     [form],
   );
 
@@ -552,6 +645,7 @@ function ProviderFormFull({
   } = useApiKeyState({
     initialConfig: form.getValues("settingsConfig"),
     onConfigChange: handleSettingsConfigChange,
+    getConfig: getSettingsConfig,
     selectedPresetId,
     category,
     appType: appId,
@@ -565,6 +659,7 @@ function ProviderFormFull({
     codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
     onCodexConfigChange: () => {},
+    getSettingsConfig,
   });
 
   const {
@@ -582,7 +677,28 @@ function ProviderFormFull({
   } = useModelState({
     settingsConfig: form.getValues("settingsConfig"),
     onConfigChange: handleSettingsConfigChange,
+    getSettingsConfig,
   });
+
+  // Values used for submit-time validation/identity detection must come from
+  // the current JSON editor contents, not stale hook state from the last render.
+  const readSubmitTimeCredentials = useCallback(() => {
+    const raw = getSettingsConfig() || "{}";
+    let parsedBaseUrl: string | null = null;
+    try {
+      const parsed = JSON.parse(raw) as { env?: Record<string, unknown> };
+      const candidate = parsed.env?.ANTHROPIC_BASE_URL;
+      parsedBaseUrl = typeof candidate === "string" ? candidate.trim() : "";
+    } catch {
+      // The JSON validator will report malformed input; retain hook state for
+      // the auxiliary checks until the user fixes it.
+      parsedBaseUrl = null;
+    }
+    return {
+      baseUrl: parsedBaseUrl ?? baseUrl,
+      apiKey: parsedBaseUrl === null ? apiKey : getApiKeyFromConfig(raw, appId),
+    };
+  }, [apiKey, appId, baseUrl, getSettingsConfig]);
 
   const [localApiFormat, setLocalApiFormat] = useState<ClaudeApiFormat>(() => {
     if (appId !== "claude") return "anthropic";
@@ -607,7 +723,6 @@ function ProviderFormFull({
           delete config.env[prev];
           config.env[field] = value;
           const updated = JSON.stringify(config, null, 2);
-          form.setValue("settingsConfig", updated);
           handleSettingsConfigChange(updated);
         }
       } catch {
@@ -653,12 +768,28 @@ function ProviderFormFull({
   const [selectedXaiAccountId, setSelectedXaiAccountId] = useState<
     string | null
   >(() => resolveManagedAccountId(initialData?.meta, "xai_oauth"));
+  // Antigravity 第三方卡的网关选项（行的 `gateway` 对象：协议、模型 ID、CA 证书）
+  const [agyGateway, setAgyGateway] = useState<AgyGatewayDraft>(() =>
+    agyGatewayFromSettings(initialData?.settingsConfig),
+  );
+  // Antigravity 官方卡绑定的授权中心账号；null = 跟着 agy 当前的登录
+  const [selectedAgyAccountId, setSelectedAgyAccountId] = useState<
+    string | null
+  >(() => resolveManagedAccountId(initialData?.meta, "agy_oauth"));
+  // Claude 官方卡绑定的 Claude 官方账号；null = 默认登录（~/.claude）
+  const [selectedClaudeAccountId, setSelectedClaudeAccountId] = useState<
+    string | null
+  >(() => resolveManagedAccountId(initialData?.meta, "claude_official"));
   const [codexFastMode, setCodexFastMode] = useState<boolean>(
     () => initialData?.meta?.codexFastMode ?? false,
   );
   const [codexChatReasoning, setCodexChatReasoning] =
     useState<CodexChatReasoning>(
       () => initialData?.meta?.codexChatReasoning ?? {},
+    );
+  const [claudeReasoningEffort, setClaudeReasoningEffort] =
+    useState<ClaudeReasoningEffortChoice>(() =>
+      toClaudeReasoningEffortChoice(initialData?.meta?.claudeReasoningEffort),
     );
   const [promptCacheRouting, setPromptCacheRouting] =
     useState<PromptCacheRoutingMode>(
@@ -667,6 +798,12 @@ function ProviderFormFull({
   const [customUserAgent, setCustomUserAgent] = useState<string>(
     () => initialData?.meta?.customUserAgent ?? "",
   );
+  const [billingMultiplier, setBillingMultiplier] = useState(
+    initialData?.meta?.billingMultiplier ?? "",
+  );
+  // 只有走本地路由的应用记得到按供应商的花费；官方卡的花费跟单价无关，不显示。
+  const supportsBillingMultiplier =
+    appHas(appId, "localProxy") && category !== "official";
   const [localProxyHeadersOverride, setLocalProxyHeadersOverride] =
     useState<string>(() =>
       formatRequestOverrideObject(
@@ -732,6 +869,8 @@ function ProviderFormFull({
     codexModel,
     codexSubagentModel,
     codexSubagentReasoningEffort,
+    codexAgentMaxThreads,
+    codexMultiAgentV2Total,
     codexCatalogModels,
     codexAutoReviewModel,
     codexAuthError,
@@ -744,6 +883,7 @@ function ProviderFormFull({
     handleCodexModelChange,
     handleCodexSubagentModelChange,
     handleCodexSubagentReasoningEffortChange,
+    handleCodexAgentMaxThreadsChange,
     handleCodexConfigChange: originalHandleCodexConfigChange,
     resetCodexConfig,
   } = useCodexConfigState({ initialData });
@@ -791,7 +931,7 @@ function ProviderFormFull({
   const [localCodexImpersonateClaudeCode, setLocalCodexImpersonateClaudeCode] =
     useState<boolean>(initialData?.meta?.impersonateClaudeCode === true);
 
-  // Codex → Anthropic output ceiling override (empty string = use the 8192 default).
+  // Codex → Anthropic output ceiling override (empty string = use the 32000 default).
   // Kept as a string so the numeric input can be cleared; parsed on save.
   const [localCodexMaxOutputTokens, setLocalCodexMaxOutputTokens] =
     useState<string>(
@@ -873,7 +1013,11 @@ function ProviderFormFull({
     projectCodexDraft,
   ]);
 
+  // useForm 已经用 defaultValues 初始化过；只在它之后变了时 reset，挂载时 reset 会多渲染一轮
+  const formResetFor = useRef(defaultValues);
   useEffect(() => {
+    if (formResetFor.current === defaultValues) return;
+    formResetFor.current = defaultValues;
     form.reset(defaultValues);
   }, [defaultValues, form]);
 
@@ -906,7 +1050,7 @@ function ProviderFormFull({
           preset,
         }))
         .filter((entry) => !(entry.preset as CodexProviderPreset).hidden);
-    } else if (appId === "gemini") {
+    } else if (usesGeminiStyleForm(appId)) {
       return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
         id: `gemini-${index}`,
         preset,
@@ -926,8 +1070,11 @@ function ProviderFormFull({
         id: `hermes-${index}`,
         preset,
       }));
-    } else if (appId === "deepseek-harness") {
-      return getDeepSeekHarnessPresetEntries();
+    } else if (appId === "zcode") {
+      return zcodeProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `zcode-${index}`,
+        preset,
+      }));
     }
     return providerPresets
       .map<PresetEntry>((preset, index) => ({
@@ -1000,6 +1147,7 @@ function ProviderFormFull({
     selectedPresetId: appId === "claude" ? selectedPresetId : null,
     presetEntries: appId === "claude" ? presetEntries : [],
     settingsConfig: form.getValues("settingsConfig"),
+    getSettingsConfig,
     onConfigChange: handleSettingsConfigChange,
   });
 
@@ -1019,8 +1167,36 @@ function ProviderFormFull({
     resetGeminiConfig,
     envStringToObj,
   } = useGeminiConfigState({
-    initialData: appId === "gemini" ? initialData : undefined,
+    initialData: usesGeminiStyleForm(appId) ? initialData : undefined,
+    preferConfigModel: appId === "agy",
   });
+
+  // Antigravity：表单现在的行（不含编辑器投影），用来重新投影底部的 config.json
+  const agyDraftRow = useMemo(() => {
+    if (appId !== "agy") return null;
+    try {
+      const row: Record<string, unknown> = {
+        env: envStringToObj(geminiEnv),
+        config: geminiConfig.trim() ? JSON.parse(geminiConfig) : {},
+      };
+      const gateway =
+        category !== "official" ? agyGatewayToSettings(agyGateway) : undefined;
+      if (gateway) row.gateway = gateway;
+      return row;
+    } catch {
+      return null;
+    }
+  }, [appId, envStringToObj, geminiEnv, geminiConfig, category, agyGateway]);
+  const [agyLiveConfig, setAgyLiveConfig] = useAgyLiveConfig({
+    enabled: appId === "agy",
+    initialSettings: initialData?.settingsConfig,
+    draftRow: agyDraftRow,
+    category,
+  });
+  const agyLiveConfigError =
+    agyLiveConfig.trim() && !parseAgyLiveConfig(agyLiveConfig)
+      ? t("provider.form.agy.configJsonInvalid")
+      : "";
 
   const projectGeminiDraft = useCallback(
     (
@@ -1028,10 +1204,11 @@ function ProviderFormFull({
       config: Record<string, unknown>,
       category?: string,
     ) =>
-      projectDraft({ env, config }, category, (shown) =>
-        resetGeminiConfig(asRecord(shown.env), asRecord(shown.config)),
-      ),
-    [projectDraft, resetGeminiConfig],
+      projectDraft({ env, config }, category, (shown) => {
+        resetGeminiConfig(asRecord(shown.env), asRecord(shown.config));
+        if (appId === "agy") setAgyLiveConfig(agyLiveConfigText(shown));
+      }),
+    [appId, projectDraft, resetGeminiConfig, setAgyLiveConfig],
   );
   // resetGeminiConfig 随编辑内容变，不能放进下面的依赖，否则每次编辑都会重新投影、冲掉
   // 输入；只在打开和切回「自定义」时投影。
@@ -1039,7 +1216,11 @@ function ProviderFormFull({
   projectGeminiDraftRef.current = projectGeminiDraft;
 
   useEffect(() => {
-    if (appId === "gemini" && !initialData && selectedPresetId === "custom") {
+    if (
+      usesGeminiStyleForm(appId) &&
+      !initialData &&
+      selectedPresetId === "custom"
+    ) {
       projectGeminiDraftRef.current({}, {});
     }
   }, [appId, initialData, selectedPresetId]);
@@ -1057,10 +1238,10 @@ function ProviderFormFull({
           config.env = {};
         }
         config.env[key] = value;
-        form.setValue("settingsConfig", JSON.stringify(config, null, 2));
+        handleSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {}
     },
-    [form],
+    [form, handleSettingsConfigChange],
   );
 
   const handleGeminiApiKeyChange = useCallback(
@@ -1074,10 +1255,7 @@ function ProviderFormFull({
   const handleGeminiBaseUrlChange = useCallback(
     (url: string) => {
       originalHandleGeminiBaseUrlChange(url);
-      updateGeminiEnvField(
-        "GOOGLE_GEMINI_BASE_URL",
-        url.trim().replace(/\/+$/, ""),
-      );
+      updateGeminiEnvField("GOOGLE_GEMINI_BASE_URL", url.trim());
     },
     [originalHandleGeminiBaseUrlChange, updateGeminiEnvField],
   );
@@ -1113,8 +1291,8 @@ function ProviderFormFull({
     initialData,
     appId,
     providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    onSettingsConfigChange: handleSettingsConfigChange,
+    getSettingsConfig,
   });
   const isNativeOpencode =
     appId === "opencode" &&
@@ -1165,8 +1343,8 @@ function ProviderFormFull({
     initialData,
     appId,
     providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    onSettingsConfigChange: handleSettingsConfigChange,
+    getSettingsConfig,
   });
   const {
     data: openclawLiveProviderIds = [],
@@ -1177,23 +1355,45 @@ function ProviderFormFull({
     initialData,
     appId,
     providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    onSettingsConfigChange: handleSettingsConfigChange,
+    getSettingsConfig,
   });
   const {
     data: hermesLiveProviderIds = [],
     isLoading: isHermesLiveProviderIdsLoading,
   } = useHermesLiveProviderIds(appId === "hermes");
 
-  const dshForm = useDeepSeekHarnessFormState({
+  // ZCode 表单状态：直接从本地 state 重建配置，不回读 settingsConfig，
+  // 避免兄弟 hook 的过期读取问题。
+  const zcodeForm = useZcodeFormState({
     initialData,
     appId,
     providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
+    onSettingsConfigChange: handleSettingsConfigChange,
   });
-  const { data: dshCurrentState, isLoading: isDshCurrentStateLoading } =
-    useDshCurrentState(appId === "deepseek-harness");
+  const {
+    data: zcodeLiveProviderIds = [],
+    isLoading: isZcodeLiveProviderIdsLoading,
+  } = useZcodeLiveProviderIds(appId === "zcode");
+
+  // JSON 编辑器是 settingsConfig 的另一个写入方：外部改动（粘贴/手改）时把
+  // 结构化字段重新对齐，避免之后任一侧的保存覆盖掉另一侧的编辑。
+  const zcodeSettingsValue = form.watch("settingsConfig");
+  useEffect(() => {
+    if (appId === "zcode" && zcodeSettingsValue) {
+      zcodeForm.hydrateFromJson(zcodeSettingsValue);
+    }
+  }, [appId, zcodeSettingsValue, zcodeForm]);
+
+  // ZCode 的查重要同时覆盖数据库已存的 id：从 live 移除过的供应商仍留在数据库里，
+  // 只查 live 会漏掉它们，新增同 id 会静默覆盖整行。
+  const { data: zcodeProvidersData } = useProvidersQuery("zcode");
+  const existingZcodeKeys = useMemo(() => {
+    if (appId !== "zcode" || !zcodeProvidersData?.providers) return [];
+    return Object.keys(zcodeProvidersData.providers).filter(
+      (key) => key !== providerId,
+    );
+  }, [appId, zcodeProvidersData?.providers, providerId]);
 
   const additiveExistingProviderKeys = useMemo(() => {
     if (appId === "opencode" && !isAnyOmoCategory) {
@@ -1227,10 +1427,12 @@ function ProviderFormFull({
       );
     }
 
-    if (appId === "deepseek-harness") {
+    if (appId === "zcode") {
+      // ZCode 的查重要覆盖数据库已存的 id：从 live 移除过的供应商仍留在数据库，
+      // 只查 live 会漏掉它们，新增同 id 会静默覆盖整行。
       return Array.from(
         new Set(
-          (dshCurrentState?.providerIds ?? []).filter(
+          [...existingZcodeKeys, ...zcodeLiveProviderIds].filter(
             (key) => key !== providerId,
           ),
         ),
@@ -1240,7 +1442,6 @@ function ProviderFormFull({
     return [];
   }, [
     appId,
-    dshCurrentState,
     existingOpencodeKeys,
     hermesForm.existingHermesKeys,
     hermesLiveProviderIds,
@@ -1249,12 +1450,11 @@ function ProviderFormFull({
     openclawLiveProviderIds,
     opencodeLiveProviderIds,
     providerId,
+    existingZcodeKeys,
+    zcodeLiveProviderIds,
   ]);
 
   const isProviderKeyLockStateLoading = useMemo(() => {
-    if (appId === "deepseek-harness") {
-      return isDshCurrentStateLoading;
-    }
     if (!isEditMode) return false;
     if (appId === "opencode" && !isAnyOmoCategory) {
       return isOpencodeLiveProviderIdsLoading;
@@ -1265,28 +1465,21 @@ function ProviderFormFull({
     if (appId === "hermes") {
       return isHermesLiveProviderIdsLoading;
     }
+    if (appId === "zcode") {
+      return isZcodeLiveProviderIdsLoading;
+    }
     return false;
   }, [
     appId,
     isAnyOmoCategory,
-    isDshCurrentStateLoading,
     isEditMode,
     isHermesLiveProviderIdsLoading,
     isOpenclawLiveProviderIdsLoading,
     isOpencodeLiveProviderIdsLoading,
+    isZcodeLiveProviderIdsLoading,
   ]);
 
   const isProviderKeyLocked = useMemo(() => {
-    if (appId === "deepseek-harness") {
-      // Any provider that already exists (edit mode) keeps its native
-      // providerKey: EditProviderDialog does not rewrite the id, so an
-      // editable-looking field would silently discard the change.
-      return (
-        Boolean(providerId) ||
-        dshForm.dshIsOfficial ||
-        (dshCurrentState?.providerIds.includes(providerId ?? "") ?? false)
-      );
-    }
     if (!isEditMode || !providerId) return false;
     if (appId === "opencode" && !isAnyOmoCategory) {
       return opencodeLiveProviderIds.includes(providerId);
@@ -1297,11 +1490,13 @@ function ProviderFormFull({
     if (appId === "hermes") {
       return hermesLiveProviderIds.includes(providerId);
     }
+    if (appId === "zcode") {
+      // ZCode 卡片的 key 就是数据库行 id，保存时不会改名，编辑时一律锁定
+      return true;
+    }
     return false;
   }, [
     appId,
-    dshCurrentState,
-    dshForm.dshIsOfficial,
     hermesLiveProviderIds,
     isAnyOmoCategory,
     isEditMode,
@@ -1314,6 +1509,18 @@ function ProviderFormFull({
     (appId === "claude" || appId === "codex") && category !== "official";
 
   const handleSubmit = async (values: ProviderFormData) => {
+    if (
+      supportsBillingMultiplier &&
+      !isValidBillingMultiplier(billingMultiplier)
+    ) {
+      toast.error(
+        t("providerForm.billingMultiplierInvalid", {
+          defaultValue:
+            "Enter a decimal from 0 to 1000, or leave blank for 1×.",
+        }),
+      );
+      return;
+    }
     const overridesResult = shouldApplyLocalProxyRequestOverrides
       ? buildLocalProxyRequestOverrides(
           localProxyHeadersOverride,
@@ -1325,6 +1532,26 @@ function ProviderFormFull({
         t("providerForm.localProxyRequestOverridesInvalid", {
           defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
+        }),
+      );
+      return;
+    }
+
+    if (agyLiveConfigError) {
+      toast.error(agyLiveConfigError);
+      return;
+    }
+
+    // agy 收到不合要求的上下文 / 输出上限时每次对话都报错，保存前拦下
+    const agyIssue =
+      appId === "agy" && category !== "official"
+        ? agyGatewayIssue(agyGateway)
+        : null;
+    if (agyIssue) {
+      toast.error(
+        t("provider.form.agy.modelIssue", {
+          model: agyIssue.model,
+          reason: t(AGY_MODEL_ISSUE_KEYS[agyIssue.issue]),
         }),
       );
       return;
@@ -1460,71 +1687,47 @@ function ProviderFormFull({
       }
     }
 
-    // deepseek-harness: official routes use the reserved key and skip provider
-    // key validation; custom routes need a unique key and at least one model.
-    if (appId === "deepseek-harness") {
-      // The native official route is a singleton: a second entry would pass
-      // form validation and only fail at the backend with a raw error.
-      if (
-        !providerId &&
-        dshForm.dshIsOfficial &&
-        dshCurrentState?.providerIds.includes("deepseek-official")
-      ) {
-        toast.error(
-          t("deepseekHarness.officialDuplicate", {
-            defaultValue: "官方 DeepSeek 路由已存在，无法重复添加",
-          }),
-        );
+    if (appId === "zcode") {
+      // ZCode 的 providerId 允许字母、数字、连字符、冒号、下划线
+      const zcodeKeyPattern = /^[a-zA-Z0-9:_-]+$/;
+      if (!zcodeForm.zcodeProviderKey.trim()) {
+        toast.error(t("zcode.providerKeyRequired"));
         return;
       }
-    }
-    if (appId === "deepseek-harness" && !dshForm.dshIsOfficial) {
-      if (!dshForm.dshProviderKey.trim()) {
-        toast.error(
-          t("deepseekHarness.providerKeyRequired", {
-            defaultValue: "请填写 Provider Key",
-          }),
-        );
+      if (!zcodeKeyPattern.test(zcodeForm.zcodeProviderKey.trim())) {
+        toast.error(t("zcode.providerKeyInvalid"));
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("zcode.providerKeyStatusLoading"));
         return;
       }
       if (
         !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(dshForm.dshProviderKey)
+        additiveExistingProviderKeys.includes(zcodeForm.zcodeProviderKey)
       ) {
-        toast.error(
-          t("deepseekHarness.providerKeyDuplicate", {
-            defaultValue: "该 Provider Key 已存在",
-          }),
-        );
+        toast.error(t("zcode.providerKeyDuplicate"));
         return;
       }
-      if (!dshForm.dshModels.some((model) => model.id.trim())) {
-        issues.push(
-          t("deepseekHarness.modelsRequired", {
-            defaultValue: "请至少填写一个模型 ID",
-          }),
-        );
+      if (zcodeForm.zcodeApiKeyRequired && !zcodeForm.zcodeApiKey.trim()) {
+        issues.push(t("zcode.apiKeyRequired"));
       }
-      if (!isValidCredentialRef(dshForm.dshApiKeyEnv)) {
-        issues.push(
-          t("deepseekHarness.credentialRefInvalid", {
-            defaultValue:
-              "Credential Ref must be an uppercase identifier using letters, digits, and underscores.",
-          }),
-        );
+      if (!zcodeForm.zcodeBaseUrl.trim()) {
+        issues.push(t("zcode.baseUrlRequired"));
       }
     }
 
+    const { baseUrl: submitBaseUrl, apiKey: submitApiKey } =
+      readSubmitTimeCredentials();
+    // Same rule as isCopilotProvider, but with the submit-time base URL.
+    const isCopilotProviderAtSubmit =
+      (appId === "codex" && hasManagedCopilotIdentity) ||
+      (appId === "claude" &&
+        (hasManagedCopilotIdentity ||
+          submitBaseUrl.includes("githubcopilot.com")));
+
     // OAuth 未登录：B 类（token 根本不存在，保存了也没法建立）
-    if (isCopilotProvider && isCopilotStatusError) {
+    if (isCopilotProviderAtSubmit && isCopilotStatusError) {
       toast.error(
         t("copilot.statusLoadFailed", {
           defaultValue: "无法加载 GitHub Copilot 账号状态，请重试。",
@@ -1532,7 +1735,7 @@ function ProviderFormFull({
       );
       return;
     }
-    if (isCopilotProvider && !isCopilotStatusSuccess) {
+    if (isCopilotProviderAtSubmit && !isCopilotStatusSuccess) {
       toast.error(
         t("copilot.statusLoading", {
           defaultValue: "正在加载 GitHub Copilot 账号状态，请稍后再试。",
@@ -1540,7 +1743,7 @@ function ProviderFormFull({
       );
       return;
     }
-    if (isCopilotProvider && !isCopilotAuthenticated) {
+    if (isCopilotProviderAtSubmit && !isCopilotAuthenticated) {
       toast.error(
         t("copilot.loginRequired", {
           defaultValue: "请先登录 GitHub Copilot",
@@ -1615,7 +1818,7 @@ function ProviderFormFull({
         (account) => account.id === accountId && !account.requires_reauth,
       );
     if (
-      isCopilotProvider &&
+      isCopilotProviderAtSubmit &&
       !selectedAccountExists(selectedGitHubAccountId, copilotAccounts)
     ) {
       toast.error(
@@ -1686,7 +1889,7 @@ function ProviderFormFull({
         if (
           !isClaudeCodexOauthProvider &&
           !isXaiOauthProvider &&
-          !baseUrl.trim()
+          !submitBaseUrl.trim()
         ) {
           issues.push(
             t("providerForm.endpointRequired", {
@@ -1695,10 +1898,10 @@ function ProviderFormFull({
           );
         }
         if (
-          !isCopilotProvider &&
+          !isCopilotProviderAtSubmit &&
           !isClaudeCodexOauthProvider &&
           !isXaiOauthProvider &&
-          !apiKey.trim()
+          !submitApiKey.trim()
         ) {
           issues.push(
             t("providerForm.apiKeyRequired", {
@@ -1740,8 +1943,10 @@ function ProviderFormFull({
           );
         }
       }
-      if (appId === "gemini") {
-        if (!geminiBaseUrl.trim()) {
+      if (usesGeminiStyleForm(appId)) {
+        // agy 只填 Key 不填地址是合法用法（走 Google 默认 API）；不填 Key 的登录模式就是官方卡，
+        // 不该再存一张非官方的。
+        if (appId !== "agy" && !geminiBaseUrl.trim()) {
           issues.push(
             t("providerForm.endpointRequired", {
               defaultValue: "非官方供应商请填写 API 端点",
@@ -1845,14 +2050,24 @@ function ProviderFormFull({
       } catch (err) {
         settingsConfig = values.settingsConfig.trim();
       }
-    } else if (appId === "gemini") {
+    } else if (usesGeminiStyleForm(appId)) {
       try {
         const envObj = envStringToObj(geminiEnv);
         const configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {};
-        const combined = {
+        const combined: Record<string, unknown> = {
           env: envObj,
           config: configObj,
         };
+        // 官方卡没有网关：网关和 Google 登录互斥，不给它留选项
+        const gateway =
+          appId === "agy" && category !== "official"
+            ? agyGatewayToSettings(agyGateway)
+            : undefined;
+        if (gateway) combined.gateway = gateway;
+        // 编辑器显示的 config.json：后端拆出用户改过的全局设置，存行前去掉
+        const liveConfig =
+          appId === "agy" ? parseAgyLiveConfig(agyLiveConfig) : null;
+        if (liveConfig) combined[AGY_LIVE_CONFIG_KEY] = liveConfig;
         settingsConfig = JSON.stringify(combined);
       } catch (err) {
         settingsConfig = values.settingsConfig.trim();
@@ -1881,62 +2096,6 @@ function ProviderFormFull({
         }
       }
       settingsConfig = JSON.stringify(omoConfig);
-    } else if (appId === "deepseek-harness") {
-      // Blank model rows are legitimate in the editor (Add appends one) but
-      // must never reach the native catalog.
-      try {
-        const config = JSON.parse(values.settingsConfig) as Record<
-          string,
-          unknown
-        >;
-        // 模型级「思考强度」是硬校验：写坏的档位表落盘后 DSH 会拒绝读配置，
-        // 所以发现问题直接拦住保存，不走「仍要保存」的软提示。
-        // 只校验最终要落盘的 JSON：模型行编辑也会实时写回这里，而手工编辑
-        // JSON 不会反向同步 `dshModels`；用后者做前置判断会把已经改好的配置
-        // 误拦。空 ID 行由 helper 跳过，保存时会被 prune。
-        // 官方 llm-deepseek 路由的模型行 schema 没有 `reasoningEfforts`，
-        // 这里不做模型级推理校验；已有值（例如旧插件写下的）只原样透传。
-        const reasoningIssue = dshForm.dshIsOfficial
-          ? undefined
-          : findDshReasoningIssueInConfig(config);
-        if (reasoningIssue) {
-          const { issue } = reasoningIssue;
-          const reason =
-            issue.kind === "needsLevel"
-              ? t("dshReasoning.needsLevel", {
-                  defaultValue:
-                    "Add at least one level other than Off; turn reasoning off if the model should not think.",
-                })
-              : issue.kind === "valueRequired"
-                ? t("dshReasoning.valueRequired", { level: issue.level })
-                : t("dshReasoning.unknownLevel", { level: issue.level });
-          toast.error(
-            t("deepseekHarness.reasoningInvalid", {
-              model:
-                reasoningIssue.modelId || t("deepseekHarness.unnamedModel"),
-              reason,
-            }),
-          );
-          return;
-        }
-        // 旧版的 provider 级 reasoningEffort 属于 pi-ai 插件时代，官方
-        // llm-deepseek 路由自己也声明了这个字段，不能在保存时误删。
-        if (
-          !dshForm.dshIsOfficial &&
-          Object.prototype.hasOwnProperty.call(config, "reasoningEffort")
-        ) {
-          delete config.reasoningEffort;
-          toast.info(
-            t("deepseekHarness.reasoningEffortRemoved", {
-              defaultValue:
-                "Removed the legacy provider-level reasoning effort (reasoningEffort): native DSH pi-ai routes do not have this field. Declare thinking levels per model in the model row.",
-            }),
-          );
-        }
-        settingsConfig = JSON.stringify(pruneDshModelRows(config));
-      } catch {
-        settingsConfig = values.settingsConfig.trim();
-      }
     } else {
       settingsConfig = values.settingsConfig.trim();
     }
@@ -1947,10 +2106,6 @@ function ProviderFormFull({
       websiteUrl: values.websiteUrl?.trim() ?? "",
       settingsConfig,
     };
-
-    if (appId === "deepseek-harness" && !dshForm.dshIsOfficial) {
-      payload.name = dshForm.dshDisplayName.trim() || payload.name;
-    }
 
     if (isCodexOfficialProvider) {
       payload.presetCategory = "official";
@@ -1969,10 +2124,8 @@ function ProviderFormFull({
       payload.providerKey = openclawForm.openclawProviderKey;
     } else if (appId === "hermes") {
       payload.providerKey = hermesForm.hermesProviderKey;
-    } else if (appId === "deepseek-harness") {
-      payload.providerKey = dshForm.dshIsOfficial
-        ? "deepseek-official"
-        : dshForm.dshProviderKey.trim();
+    } else if (appId === "zcode") {
+      payload.providerKey = zcodeForm.zcodeProviderKey;
     }
 
     if (isAnyOmoCategory && !payload.presetCategory) {
@@ -1994,6 +2147,7 @@ function ProviderFormFull({
             ? rebaseOpenClawSuggestedDefaults(
                 activePreset.suggestedDefaults,
                 payload.providerKey,
+                savedOpenClawModelIds(payload.settingsConfig),
               )
             : activePreset.suggestedDefaults;
       }
@@ -2067,18 +2221,18 @@ function ProviderFormFull({
       delete baseMeta.custom_endpoints;
     }
 
-    const providerType =
-      appId === "deepseek-harness"
-        ? dshForm.dshIsOfficial
-          ? "dsh_deepseek"
-          : "dsh_pi_ai"
-        : isCopilotProvider
-          ? "github_copilot"
-          : isClaudeCodexOauthProvider || isCodexOfficialManagedOauthBound
-            ? "codex_oauth"
-            : isXaiOauthProvider
-              ? "xai_oauth"
-              : undefined;
+    const isCopilotProviderForSubmit =
+      (appId === "codex" && hasManagedCopilotIdentity) ||
+      (appId === "claude" &&
+        (hasManagedCopilotIdentity ||
+          readSubmitTimeCredentials().baseUrl.includes("githubcopilot.com")));
+    const providerType = isCopilotProviderForSubmit
+      ? "github_copilot"
+      : isClaudeCodexOauthProvider || isCodexOfficialManagedOauthBound
+        ? "codex_oauth"
+        : isXaiOauthProvider
+          ? "xai_oauth"
+          : undefined;
 
     // 动过列表才存；清空了存空列表（什么都不发布），和没配（跟着映射）区分开。
     const stackModels =
@@ -2092,21 +2246,14 @@ function ProviderFormFull({
       // Claude Code、Codex、Gemini CLI 的通用配置片段已冻结：沿用行里原有的标记，新增时
       // 由后端写 true（兼容旧版）。
       commonConfigEnabled:
-        appId === "claude" || appId === "codex" || appId === "gemini"
+        appId === "claude" || appId === "codex" || usesGeminiStyleForm(appId)
           ? initialData?.meta?.commonConfigEnabled
           : undefined,
       endpointAutoSelect,
       claudeDesktopMode: undefined,
       // 保存 providerType（用于识别 Copilot / Codex OAuth 等特殊供应商）
       providerType,
-      // DeepSeek Harness: the currently selected model for this provider.
-      dshCurrentModel:
-        appId === "deepseek-harness"
-          ? dshForm.dshDefaultModel.trim() ||
-            dshForm.dshModels[0]?.id ||
-            undefined
-          : undefined,
-      authBinding: isCopilotProvider
+      authBinding: isCopilotProviderForSubmit
         ? {
             source: "managed_account",
             authProvider: "github_copilot",
@@ -2130,10 +2277,26 @@ function ProviderFormFull({
                   authProvider: "xai_oauth",
                   accountId: selectedXaiAccountId ?? undefined,
                 }
-              : undefined,
+              : appId === "agy" &&
+                  category === "official" &&
+                  selectedAgyAccountId
+                ? {
+                    source: "managed_account",
+                    authProvider: "agy_oauth",
+                    accountId: selectedAgyAccountId,
+                  }
+                : appId === "claude" &&
+                    category === "official" &&
+                    selectedClaudeAccountId
+                  ? {
+                      source: "managed_account",
+                      authProvider: "claude_official",
+                      accountId: selectedClaudeAccountId,
+                    }
+                  : undefined,
       // GitHub Copilot 多账号：保存关联的账号 ID
       githubAccountId:
-        isCopilotProvider && selectedGitHubAccountId
+        isCopilotProviderForSubmit && selectedGitHubAccountId
           ? selectedGitHubAccountId
           : undefined,
       codexFastMode: isClaudeCodexOauthProvider ? codexFastMode : undefined,
@@ -2147,6 +2310,14 @@ function ProviderFormFull({
         isCodexChatFormat &&
         promptCacheRouting !== "auto"
           ? promptCacheRouting
+          : undefined,
+      claudeReasoningEffort:
+        appId === "claude" &&
+        category !== "official" &&
+        (localApiFormat === "openai_chat" ||
+          localApiFormat === "openai_responses") &&
+        claudeReasoningEffort !== "auto"
+          ? claudeReasoningEffort
           : undefined,
       customUserAgent:
         (appId === "claude" || appId === "codex") && category !== "official"
@@ -2226,10 +2397,12 @@ function ProviderFormFull({
     if (!nextMeta.githubAccountId && "githubAccountId" in nextMeta) {
       delete nextMeta.githubAccountId;
     }
-    if (appId !== "deepseek-harness" && "dshCurrentModel" in nextMeta) {
-      delete nextMeta.dshCurrentModel;
-    }
 
+    if (supportsBillingMultiplier) {
+      if (billingMultiplier.trim())
+        nextMeta.billingMultiplier = billingMultiplier.trim();
+      else delete nextMeta.billingMultiplier;
+    }
     payload.meta = nextMeta;
 
     await onSubmit(payload);
@@ -2249,6 +2422,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: baseUrl,
   });
 
   const {
@@ -2262,6 +2436,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: codexBaseUrl,
   });
 
   const {
@@ -2275,6 +2450,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: geminiBaseUrl,
   });
 
   const {
@@ -2288,6 +2464,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: opencodeForm.opencodeBaseUrl,
   });
 
   // 使用 API Key 链接 hook (OpenClaw)
@@ -2302,6 +2479,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: openclawForm.openclawBaseUrl,
   });
 
   // 使用 API Key 链接 hook (Hermes)
@@ -2316,20 +2494,22 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: hermesForm.hermesBaseUrl,
   });
 
-  // 使用 API Key 链接 hook (DeepSeek Harness)
+  // 使用 API Key 链接 hook (ZCode)
   const {
-    shouldShowApiKeyLink: shouldShowDshApiKeyLink,
-    websiteUrl: dshWebsiteUrl,
-    isPartner: isDshPartner,
-    partnerPromotionKey: dshPartnerPromotionKey,
+    shouldShowApiKeyLink: shouldShowZcodeApiKeyLink,
+    websiteUrl: zcodeWebsiteUrl,
+    isPartner: isZcodePartner,
+    partnerPromotionKey: zcodePartnerPromotionKey,
   } = useApiKeyLink({
-    appId: "deepseek-harness",
+    appId: "zcode",
     category,
     selectedPresetId,
     presetEntries,
     formWebsiteUrl: form.watch("websiteUrl") || "",
+    formBaseUrl: zcodeForm.zcodeBaseUrl,
   });
 
   // 使用端点测速候选 hook
@@ -2362,8 +2542,9 @@ function ProviderFormFull({
         );
         projectCodexDraft(template.auth, template.config);
       }
-      if (appId === "gemini") {
+      if (usesGeminiStyleForm(appId)) {
         resetGeminiConfig({}, {});
+        setAgyGateway(agyGatewayFromSettings(undefined));
         projectGeminiDraft({}, {});
       }
       if (appId === "opencode") {
@@ -2377,8 +2558,8 @@ function ProviderFormFull({
       if (appId === "hermes") {
         hermesForm.resetHermesState();
       }
-      if (appId === "deepseek-harness") {
-        dshForm.resetDshState(undefined, false);
+      if (appId === "zcode") {
+        zcodeForm.resetZcodeState();
       }
       return;
     }
@@ -2429,12 +2610,13 @@ function ProviderFormFull({
       return;
     }
 
-    if (appId === "gemini") {
+    if (usesGeminiStyleForm(appId)) {
       const preset = entry.preset as GeminiProviderPreset;
       const env = (preset.settingsConfig as any)?.env ?? {};
       const config = (preset.settingsConfig as any)?.config ?? {};
 
       resetGeminiConfig(env, config);
+      setAgyGateway(agyGatewayFromSettings(agyPresetSettings(preset)));
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -2507,7 +2689,7 @@ function ProviderFormFull({
       const preset = entry.preset as HermesProviderPreset;
       const config = preset.settingsConfig;
 
-      hermesForm.resetHermesState(config);
+      hermesForm.resetHermesState(config, preset.providerKey);
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -2519,16 +2701,17 @@ function ProviderFormFull({
       return;
     }
 
-    if (appId === "deepseek-harness") {
-      const preset = entry.preset as DeepSeekHarnessProviderPreset;
-      dshForm.resetDshState(
-        preset.settingsConfig as Record<string, unknown>,
-        preset.category === "official",
-      );
+    // ZCode preset handling
+    if (appId === "zcode") {
+      const preset = entry.preset as ZCodeProviderPreset;
+      const config = preset.settingsConfig;
+
+      zcodeForm.resetZcodeState(config);
+
       form.reset({
         name: preset.name,
-        websiteUrl: preset.websiteUrl,
-        settingsConfig: JSON.stringify(preset.settingsConfig, null, 2),
+        websiteUrl: preset.websiteUrl ?? "",
+        settingsConfig: JSON.stringify(config, null, 2),
         icon: preset.icon ?? "",
         iconColor: preset.iconColor ?? "",
       });
@@ -2557,6 +2740,7 @@ function ProviderFormFull({
     } else {
       setLocalApiFormat("anthropic");
     }
+    setClaudeReasoningEffort("auto");
 
     setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
     setLocalIsFullUrl(false);
@@ -2770,11 +2954,25 @@ function ProviderFormFull({
                         {t("hermes.form.providerKeyInvalid")}
                       </p>
                     )}
-                  {!(
-                    additiveExistingProviderKeys.includes(
-                      hermesForm.hermesProviderKey,
-                    ) && !isProviderKeyLocked
-                  ) &&
+                  {isHermesBuiltinProviderId(hermesForm.hermesProviderKey) && (
+                    <p
+                      className="text-xs text-warning-text"
+                      data-testid="hermes-key-builtin-warning"
+                    >
+                      {t(
+                        isProviderKeyLocked
+                          ? "hermes.form.providerKeyBuiltinLocked"
+                          : "hermes.form.providerKeyBuiltin",
+                        { key: hermesForm.hermesProviderKey.trim() },
+                      )}
+                    </p>
+                  )}
+                  {!isHermesBuiltinProviderId(hermesForm.hermesProviderKey) &&
+                    !(
+                      additiveExistingProviderKeys.includes(
+                        hermesForm.hermesProviderKey,
+                      ) && !isProviderKeyLocked
+                    ) &&
                     (hermesForm.hermesProviderKey.trim() === "" ||
                       /^[a-z0-9]+(-[a-z0-9]+)*$/.test(
                         hermesForm.hermesProviderKey,
@@ -2792,20 +2990,20 @@ function ProviderFormFull({
                       </p>
                     )}
                 </div>
-              ) : appId === "deepseek-harness" ? (
+              ) : appId === "zcode" ? (
                 <div className="space-y-2">
-                  <Label htmlFor="dsh-provider-key">
-                    {t("deepseekHarness.providerKey", {
+                  <Label htmlFor="zcode-key">
+                    {t("zcode.providerKey", {
                       defaultValue: "Provider Key",
                     })}
                     <span className="text-destructive ml-1">*</span>
                   </Label>
                   <ImeSafeInput
-                    id="dsh-provider-key"
-                    value={dshForm.dshProviderKey}
-                    onValueChange={dshForm.setDshProviderKey}
-                    normalize={normalizeProviderKey}
-                    placeholder={t("deepseekHarness.providerKeyPlaceholder", {
+                    id="zcode-key"
+                    value={zcodeForm.zcodeProviderKey}
+                    onValueChange={zcodeForm.setZcodeProviderKey}
+                    normalize={(v) => v.replace(/[^a-zA-Z0-9:_-]/g, "")}
+                    placeholder={t("zcode.providerKeyPlaceholder", {
                       defaultValue: "my-provider",
                     })}
                     disabled={
@@ -2813,61 +3011,40 @@ function ProviderFormFull({
                     }
                     className={
                       (additiveExistingProviderKeys.includes(
-                        dshForm.dshProviderKey,
+                        zcodeForm.zcodeProviderKey,
                       ) &&
                         !isProviderKeyLocked) ||
-                      (!dshForm.dshIsOfficial &&
-                        dshForm.dshProviderKey.trim() !== "" &&
-                        !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                          dshForm.dshProviderKey,
-                        ))
+                      (zcodeForm.zcodeProviderKey.trim() !== "" &&
+                        !/^[a-zA-Z0-9:_-]+$/.test(zcodeForm.zcodeProviderKey))
                         ? "border-destructive"
                         : ""
                     }
                   />
                   {additiveExistingProviderKeys.includes(
-                    dshForm.dshProviderKey,
+                    zcodeForm.zcodeProviderKey,
                   ) &&
                     !isProviderKeyLocked && (
                       <p className="text-xs text-destructive">
-                        {t("deepseekHarness.providerKeyDuplicate", {
-                          defaultValue: "该 Provider Key 已存在",
-                        })}
+                        {t("zcode.providerKeyDuplicate")}
                       </p>
                     )}
-                  {!dshForm.dshIsOfficial &&
-                    dshForm.dshProviderKey.trim() !== "" &&
-                    !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                      dshForm.dshProviderKey,
-                    ) && (
+                  {zcodeForm.zcodeProviderKey.trim() !== "" &&
+                    !/^[a-zA-Z0-9:_-]+$/.test(zcodeForm.zcodeProviderKey) && (
                       <p className="text-xs text-destructive">
-                        {t("deepseekHarness.providerKeyInvalid")}
+                        {t("zcode.providerKeyInvalid")}
                       </p>
                     )}
                   {!(
                     additiveExistingProviderKeys.includes(
-                      dshForm.dshProviderKey,
+                      zcodeForm.zcodeProviderKey,
                     ) && !isProviderKeyLocked
                   ) &&
-                    (dshForm.dshProviderKey.trim() === "" ||
-                      /^[a-z0-9]+(-[a-z0-9]+)*$/.test(
-                        dshForm.dshProviderKey,
-                      )) && (
-                      <p className="text-xs text-muted-foreground">
-                        {dshForm.dshIsOfficial
-                          ? t("deepseekHarness.providerKeyOfficialHint", {
-                              defaultValue:
-                                "Official DeepSeek route uses the fixed deepseek-official key.",
-                            })
-                          : isProviderKeyLocked
-                            ? t("deepseekHarness.providerKeyLockedHint", {
-                                defaultValue:
-                                  "This provider is in the DSH config; the key is locked.",
-                              })
-                            : t("deepseekHarness.providerKeyHint", {
-                                defaultValue:
-                                  "Lowercase letters, numbers, and hyphens only.",
-                              })}
+                    (zcodeForm.zcodeProviderKey.trim() === "" ||
+                      /^[a-zA-Z0-9:_-]+$/.test(zcodeForm.zcodeProviderKey)) && (
+                      <p className="text-xs text-fg-2">
+                        {isProviderKeyLocked
+                          ? t("zcode.providerKeyLockedHint")
+                          : t("zcode.providerKeyHint")}
                       </p>
                     )}
                 </div>
@@ -2941,12 +3118,18 @@ function ProviderFormFull({
               speedTestEndpoints={speedTestEndpoints}
               apiFormat={localApiFormat}
               onApiFormatChange={handleApiFormatChange}
+              reasoningEffort={claudeReasoningEffort}
+              onReasoningEffortChange={setClaudeReasoningEffort}
               apiKeyField={localApiKeyField}
               onApiKeyFieldChange={handleApiKeyFieldChange}
               isFullUrl={localIsFullUrl}
               onFullUrlChange={setLocalIsFullUrl}
               customUserAgent={customUserAgent}
               onCustomUserAgentChange={setCustomUserAgent}
+              billingMultiplier={billingMultiplier}
+              onBillingMultiplierChange={
+                supportsBillingMultiplier ? setBillingMultiplier : undefined
+              }
               localProxyHeadersOverride={localProxyHeadersOverride}
               onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
               localProxyBodyOverride={localProxyBodyOverride}
@@ -2955,6 +3138,18 @@ function ProviderFormFull({
               directModeFormatNotice={directModeFormatNotice}
               stackModelRows={shownClaudeStackRows}
               onStackModelRowsChange={handleClaudeStackRowsChange}
+            />
+          )}
+
+          {appId === "claude" && category === "official" && (
+            <ClaudeAccountSelect
+              value={selectedClaudeAccountId}
+              onChange={setSelectedClaudeAccountId}
+              onManageAccounts={
+                onManageAuthAccounts
+                  ? () => onManageAuthAccounts("claude_official")
+                  : undefined
+              }
             />
           )}
 
@@ -3019,6 +3214,9 @@ function ProviderFormFull({
               onSubagentReasoningEffortChange={
                 handleCodexSubagentReasoningEffortChange
               }
+              agentMaxThreads={codexAgentMaxThreads}
+              multiAgentV2Total={codexMultiAgentV2Total}
+              onAgentMaxThreadsChange={handleCodexAgentMaxThreadsChange}
               apiFormat={localCodexApiFormat}
               onApiFormatChange={handleCodexApiFormatChange}
               copilotApiFormat={effectiveCodexCopilotApiFormat}
@@ -3040,6 +3238,10 @@ function ProviderFormFull({
               speedTestEndpoints={speedTestEndpoints}
               customUserAgent={customUserAgent}
               onCustomUserAgentChange={setCustomUserAgent}
+              billingMultiplier={billingMultiplier}
+              onBillingMultiplierChange={
+                supportsBillingMultiplier ? setBillingMultiplier : undefined
+              }
               localProxyHeadersOverride={localProxyHeadersOverride}
               onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
               localProxyBodyOverride={localProxyBodyOverride}
@@ -3049,8 +3251,9 @@ function ProviderFormFull({
             />
           )}
 
-          {appId === "gemini" && (
+          {usesGeminiStyleForm(appId) && (
             <GeminiFormFields
+              appId={appId as "gemini" | "agy"}
               providerId={providerId}
               shouldShowApiKey={shouldShowApiKey(
                 form.getValues("settingsConfig"),
@@ -3071,12 +3274,41 @@ function ProviderFormFull({
               onCustomEndpointsChange={setDraftCustomEndpoints}
               autoSelect={endpointAutoSelect}
               onAutoSelectChange={setEndpointAutoSelect}
-              shouldShowModelField={true}
+              // Antigravity 第三方卡的模型在网关选项里填模型 ID；这里的是官方卡的显示名
+              shouldShowModelField={appId !== "agy" || category === "official"}
               model={geminiModel}
               onModelChange={handleGeminiModelChange}
               speedTestEndpoints={speedTestEndpoints}
             />
           )}
+
+          {/* Gemini 表单没有高级区，倍率单独放在模型下面 */}
+          {appId === "gemini" && supportsBillingMultiplier && (
+            <BillingMultiplierField
+              id="gemini-billing-multiplier"
+              value={billingMultiplier}
+              onChange={setBillingMultiplier}
+            />
+          )}
+
+          {appId === "agy" && category !== "official" && (
+            <AgyGatewayFields
+              value={agyGateway}
+              onChange={setAgyGateway}
+              apiKey={geminiApiKey}
+              baseUrl={geminiBaseUrl}
+            />
+          )}
+
+          {/* 切号只实现了 macOS、Windows；别的平台上不显示，卡上已有的绑定原样保留 */}
+          {appId === "agy" &&
+            category === "official" &&
+            canSwitchAgyAccount() && (
+              <AgyAccountSelect
+                value={selectedAgyAccountId}
+                onChange={setSelectedAgyAccountId}
+              />
+            )}
 
           {appId === "opencode" && !isAnyOmoCategory && !isNativeOpencode && (
             <OpenCodeFormFields
@@ -3167,36 +3399,33 @@ function ProviderFormFull({
             />
           )}
 
-          {/* DeepSeek Harness 专属字段 */}
-          {appId === "deepseek-harness" && (
-            <DeepSeekHarnessFormFields
-              isOfficial={dshForm.dshIsOfficial}
-              displayName={dshForm.dshDisplayName}
-              onDisplayNameChange={dshForm.handleDshDisplayNameChange}
-              maxTokens={dshForm.dshMaxTokens}
-              onMaxTokensChange={dshForm.handleDshMaxTokensChange}
-              apiKey={dshForm.dshApiKey}
-              onApiKeyChange={dshForm.handleDshApiKeyChange}
-              apiKeyEnv={dshForm.dshApiKeyEnv}
-              onApiKeyEnvChange={dshForm.handleDshApiKeyEnvChange}
-              baseUrl={dshForm.dshBaseUrl}
-              onBaseUrlChange={dshForm.handleDshBaseUrlChange}
-              api={dshForm.dshApi}
-              onApiChange={dshForm.handleDshApiChange}
-              models={dshForm.dshModels}
-              onModelsChange={dshForm.handleDshModelsChange}
-              defaultModel={dshForm.dshDefaultModel}
-              onDefaultModelChange={dshForm.handleDshDefaultModelChange}
-              isDefaultModelApplicable={
-                !providerId ||
-                isDshCurrentStateLoading ||
-                dshCurrentState?.currentProviderId === providerId
-              }
+          {/* ZCode 专属字段 */}
+          {appId === "zcode" && (
+            <ZCodeFormFields
+              kind={zcodeForm.zcodeKind}
+              onKindChange={zcodeForm.handleZcodeKindChange}
+              name={zcodeForm.zcodeName}
+              onNameChange={zcodeForm.handleZcodeNameChange}
+              apiKey={zcodeForm.zcodeApiKey}
+              onApiKeyChange={zcodeForm.handleZcodeApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowDshApiKeyLink}
-              websiteUrl={dshWebsiteUrl}
-              isPartner={isDshPartner}
-              partnerPromotionKey={dshPartnerPromotionKey}
+              shouldShowApiKeyLink={shouldShowZcodeApiKeyLink}
+              websiteUrl={zcodeWebsiteUrl}
+              isPartner={isZcodePartner}
+              partnerPromotionKey={zcodePartnerPromotionKey}
+              baseUrl={zcodeForm.zcodeBaseUrl}
+              onBaseUrlChange={zcodeForm.handleZcodeBaseUrlChange}
+              providerId={providerId}
+              speedTestEndpoints={speedTestEndpoints}
+              isEndpointModalOpen={isEndpointModalOpen}
+              onEndpointModalToggle={setIsEndpointModalOpen}
+              onCustomEndpointsChange={
+                isEditMode ? undefined : setDraftCustomEndpoints
+              }
+              autoSelect={endpointAutoSelect}
+              onAutoSelectChange={setEndpointAutoSelect}
+              models={zcodeForm.zcodeModels}
+              onModelsChange={zcodeForm.handleZcodeModelsChange}
             />
           )}
 
@@ -3205,10 +3434,10 @@ function ProviderFormFull({
             settingsConfigErrorField
           ) : appId === "codex" ? (
             <>
-              <CodexConfigEditor
+              <CodexConfigEditorWithName
+                control={form.control}
                 authValue={codexAuth}
                 configValue={codexConfig}
-                providerName={form.watch("name")}
                 showRemoteCompaction={category !== "official"}
                 isProxyTakeover={isProxyTakeover}
                 onAuthChange={setCodexAuth}
@@ -3219,7 +3448,15 @@ function ProviderFormFull({
               />
               {settingsConfigErrorField}
             </>
-          ) : appId === "gemini" ? (
+          ) : appId === "agy" ? (
+            agyLiveConfig.trim() ? (
+              <AgyConfigEditor
+                value={agyLiveConfig}
+                onChange={setAgyLiveConfig}
+                error={agyLiveConfigError}
+              />
+            ) : null
+          ) : usesGeminiStyleForm(appId) ? (
             <>
               <GeminiConfigEditor
                 envValue={geminiEnv}
@@ -3260,7 +3497,7 @@ function ProviderFormFull({
                 )}
                 <JsonEditor
                   value={form.getValues("settingsConfig")}
-                  onChange={(config) => form.setValue("settingsConfig", config)}
+                  onChange={handleSettingsConfigChange}
                   placeholder={
                     isNativeOpencode
                       ? "{}"
@@ -3281,40 +3518,9 @@ function ProviderFormFull({
               </div>
               {settingsConfigErrorField}
             </>
-          ) : appId === "deepseek-harness" ? (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="settingsConfig">
-                  {t("provider.configJson")}
-                </Label>
-                <JsonEditor
-                  value={form.getValues("settingsConfig")}
-                  onChange={(config) => form.setValue("settingsConfig", config)}
-                  placeholder={JSON.stringify(
-                    {
-                      displayName: dshForm.dshDisplayName,
-                      ...(dshForm.dshMaxTokens
-                        ? { maxTokens: Number(dshForm.dshMaxTokens) }
-                        : {}),
-                      api: dshForm.dshApi,
-                      baseURL: dshForm.dshBaseUrl,
-                      apiKeyEnv: dshForm.dshApiKeyEnv,
-                      models: dshForm.dshModels.map(
-                        ({ rowKey: _rowKey, ...model }) => model,
-                      ),
-                    },
-                    null,
-                    2,
-                  )}
-                  rows={3}
-                  showValidation={true}
-                  language="json"
-                  darkMode={isDarkMode}
-                />
-              </div>
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "openclaw" || appId === "hermes" ? (
+          ) : appId === "openclaw" ||
+            appId === "hermes" ||
+            appId === "zcode" ? (
             <>
               <div className="space-y-2">
                 <Label htmlFor="settingsConfig">
@@ -3323,7 +3529,7 @@ function ProviderFormFull({
                 <JsonEditor
                   value={form.getValues("settingsConfig")}
                   onChange={(config) => {
-                    form.setValue("settingsConfig", config);
+                    handleSettingsConfigChange(config);
                     if (appId === "openclaw") {
                       openclawForm.syncOpenclawUserAgentFromConfig(config);
                     }
@@ -3335,7 +3541,19 @@ function ProviderFormFull({
   "base_url": "https://api.example.com/v1",
   "api_key": ""
 }`
-                      : `{
+                      : appId === "zcode"
+                        ? `{
+  "name": "my-provider",
+  "kind": "anthropic",
+  "enabled": true,
+  "source": "custom",
+  "options": {
+    "baseURL": "https://api.example.com/anthropic",
+    "apiKey": "your-api-key-here"
+  },
+  "models": {}
+}`
+                        : `{
   "baseUrl": "https://api.example.com/v1",
   "apiKey": "your-api-key-here",
   "api": "openai-completions",
@@ -3362,7 +3580,7 @@ function ProviderFormFull({
             <>
               <CommonConfigEditor
                 value={form.getValues("settingsConfig")}
-                onChange={(value) => form.setValue("settingsConfig", value)}
+                onChange={handleSettingsConfigChange}
                 inactiveFields={inactiveFields}
               />
               {settingsConfigErrorField}

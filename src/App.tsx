@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,23 +23,30 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Provider, VisibleApps } from "@/types";
 import { KNOWN_APP_TYPES, type AppTypeFilter } from "@/types/usage";
 import type { EnvConflict } from "@/types/env";
+import type { SubscriptionQuota } from "@/types/subscription";
 import {
-  providersQueryOptions,
-  proxyKeys,
-  useProvidersQuery,
-  useSettingsQuery,
-} from "@/lib/query";
+  invalidateAgyLoginCaches,
+  invalidateClaudeOfficialLoginCaches,
+  invalidateGrokCliLoginCaches,
+} from "@/lib/query/subscription";
+import { providersQueryOptions, useProvidersQuery } from "@/lib/query/queries";
+import { useSettingsQuery } from "@/lib/query/settings";
+import { proxyKeys } from "@/lib/query/proxy";
+import { piApi } from "@/lib/api/pi";
+import { providersApi } from "@/lib/api/providers";
+import { settingsApi } from "@/lib/api/settings";
+import type { AppId, ProviderSwitchEvent } from "@/lib/api";
 import {
-  piApi,
-  providersApi,
-  settingsApi,
-  type AppId,
-  type ProviderSwitchEvent,
-} from "@/lib/api";
-import { checkAllEnvConflicts, checkEnvConflicts } from "@/lib/api/env";
+  ENV_CHECK_APPS,
+  checkAllEnvConflicts,
+  checkEnvConflicts,
+} from "@/lib/api/env";
 import { useProviderActions } from "@/hooks/useProviderActions";
+import { planDuplicateSortOrder } from "@/hooks/useDragSort";
+import { useCopilotVscodeSyncNotifications } from "@/hooks/useCopilotVscodeSyncStatus";
 import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
+import { zcodeKeys } from "@/hooks/useZcode";
 import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
@@ -47,13 +56,25 @@ import {
   useTrayNavigation,
 } from "@/hooks/useTrayNavigation";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import {
+  CODEX_UNIFY_MIGRATION_FINISHED_EVENT,
+  showCodexUnifyMigrationFinished,
+  type CodexUnifyMigrationFinished,
+} from "@/utils/codexHistorySplitHint";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import {
   extractErrorMessage,
+  translateKimiProviderMutationError,
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { setZoom, stepZoom } from "@/lib/interfacePrefs";
 import { deepClone } from "@/utils/deepClone";
+import { isOfficialAccount } from "@/utils/providerCapabilities";
+import {
+  COPILOT_PROVIDER_ID_MAX,
+  normalizeCopilotProviderId,
+} from "@/config/copilotConfig";
 import { isLinux, isMac, isWindows } from "@/lib/platform";
 import {
   APP_STORAGE_KEY,
@@ -76,39 +97,30 @@ import { WindowControls } from "@/components/shell/WindowControls";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { ProviderList } from "@/components/providers/ProviderList";
-import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
+import { TraeCnPage } from "@/components/trae-cn/TraeCnPage";
+import { CustomAppsPage } from "@/components/custom-apps/CustomAppsPage";
+import { CustomAppProvidersPage } from "@/components/custom-apps/CustomAppProvidersPage";
+import { useCustomAppsQuery } from "@/lib/query/customApps";
+import type { CustomApp } from "@/lib/api/customApps";
+import { DshModeBar } from "@/components/providers/DshModeBar";
+import { DshRelayPanel } from "@/components/providers/DshRelaySheet";
+import { useDshModeView } from "@/hooks/useDshModeView";
 import {
   hasOpencodeDefinition,
   isNativeOpencodeConfig,
 } from "@/components/providers/forms/helpers/opencodeFormUtils";
-import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { OpenTerminalDialog } from "@/components/providers/OpenTerminalDialog";
 import { discardUnsavedChanges, hasUnsavedChanges } from "@/lib/unsavedChanges";
-import { SettingsPage } from "@/components/settings/SettingsPage";
-import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
-import { AppsPage } from "@/components/apps/AppsPage";
-import { CustomAppsPage } from "@/components/custom-apps/CustomAppsPage";
-import { CustomAppProvidersPage } from "@/components/custom-apps/CustomAppProvidersPage";
-import { TraeCnPage } from "@/components/trae-cn/TraeCnPage";
-import { useCustomAppsQuery } from "@/lib/query/customApps";
-import type { CustomApp } from "@/lib/api/customApps";
+import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 import {
   checkToolUpdatesInBackground,
   useToolUpdatesAvailable,
 } from "@/components/apps/useToolManagement";
-import { UsagePage } from "@/components/usage/UsagePage";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
-import { DshRelayNotice } from "@/components/providers/DshRelayNotice";
-import { DshModeBar } from "@/components/providers/DshModeBar";
 import { proxyApi } from "@/lib/api/proxy";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
-import UsageScriptModal from "@/components/UsageScriptModal";
-import UnifiedMcpPanel from "@/components/mcp/UnifiedMcpPanel";
-import PromptPanel from "@/components/prompts/PromptPanel";
-import { PROMPT_APP_IDS } from "@/lib/query/prompts";
-import UnifiedSkillsPanel from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { WhatsNewNotice } from "@/components/WhatsNewDialog";
@@ -124,24 +136,95 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import {
   useDisableCurrentOmo,
   useDisableCurrentOmoSlim,
 } from "@/lib/query/omo";
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
-import { dshApi } from "@/lib/api/dsh";
-import { invalidateDshProviderCaches, dshKeys } from "@/lib/query/dsh";
-import { useDshModeView } from "@/hooks/useDshModeView";
-import WorkspaceFilesPanel from "@/components/workspace/WorkspaceFilesPanel";
-import EnvPanel from "@/components/openclaw/EnvPanel";
-import ToolsPanel from "@/components/openclaw/ToolsPanel";
-import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
+import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
-import HermesMemoryPanel, {
-  HermesMemorySaveButton,
-} from "@/components/hermes/HermesMemoryPanel";
-import { APP_IDS, DEFAULT_VISIBLE_APPS, isModeAppId } from "@/config/appConfig";
+import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
+import { EditProviderHost } from "@/components/providers/EditProviderHost";
+import { preloadOnIdle } from "@/lib/preloadOnIdle";
+import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
+import {
+  APP_IDS,
+  APP_IDS_WITH,
+  type AppIdWith,
+  appHas,
+} from "@/config/appSpecs";
+
+// Keep the provider page and event listeners ready at startup. Editors, charts
+// and secondary pages are loaded when the user first opens them.
+const loadAddProviderDialog = () =>
+  import("@/components/providers/AddProviderDialog");
+const AddProviderDialog = lazy(() =>
+  loadAddProviderDialog().then((m) => ({
+    default: m.AddProviderDialog,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import("@/components/settings/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  })),
+);
+const AuthCenterPanel = lazy(() =>
+  import("@/components/settings/AuthCenterPanel").then((m) => ({
+    default: m.AuthCenterPanel,
+  })),
+);
+const AppsPage = lazy(() =>
+  import("@/components/apps/AppsPage").then((m) => ({ default: m.AppsPage })),
+);
+const UsagePage = lazy(() =>
+  import("@/components/usage/UsagePage").then((m) => ({
+    default: m.UsagePage,
+  })),
+);
+const SessionManagerPage = lazy(() =>
+  import("@/components/sessions/SessionManagerPage").then((m) => ({
+    default: m.SessionManagerPage,
+  })),
+);
+const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
+const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
+const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
+const UnifiedSkillsPanel = lazy(
+  () => import("@/components/skills/UnifiedSkillsPanel"),
+);
+const PluginsPage = lazy(() =>
+  import("@/components/plugins/PluginsPage").then((m) => ({
+    default: m.PluginsPage,
+  })),
+);
+const WorkspaceFilesPanel = lazy(
+  () => import("@/components/workspace/WorkspaceFilesPanel"),
+);
+const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
+const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
+const AgentsDefaultsPanel = lazy(
+  () => import("@/components/openclaw/AgentsDefaultsPanel"),
+);
+const HermesMemoryPanel = lazy(
+  () => import("@/components/hermes/HermesMemoryPanel"),
+);
+const HermesMemorySaveButton = lazy(() =>
+  import("@/components/hermes/HermesMemoryPanel").then((m) => ({
+    default: m.HermesMemorySaveButton,
+  })),
+);
+
+function PageLoading() {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      className="flex flex-1 items-center justify-center text-sm text-fg-2"
+    >
+      {t("common.loading")}
+    </div>
+  );
+}
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -160,21 +243,25 @@ const getInitialApp = (): AppId => {
 };
 
 function App() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
 
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
+  // DSH 的「直連／路由」是页内视图：默认跟随真实接管状态，手动查看另一面只在本会话生效。
+  const { view: dshModeView, setView: setDshModeView } = useDshModeView();
+  const dshView = dshModeView === "route" ? "dshRelay" : "providers";
+  const setDshView = (next: "providers" | "dshRelay") =>
+    setDshModeView(next === "dshRelay" ? "route" : "direct");
+  // 本机自定义应用：`custom:<id>` 聚合路由，供应商存在 providers 表里。
   const [activeCustomAppId, setActiveCustomAppId] = useState<string | null>(
     null,
   );
+  const { data: customApps = [], isLoading: customAppsLoading } =
+    useCustomAppsQuery();
+  const activeCustomApp =
+    customApps.find((app) => app.id === activeCustomAppId) ?? null;
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
-  const [currentView, setCurrentView] = useState<View>(() => {
-    const stored = readStoredView();
-    // dsh.7 之前把 DSH 的「路由」看法存成了一整页，现在改成页内视图
-    return stored === "dshRelay" ? "providers" : stored;
-  });
-  // DSH 直連 / 路由的临时选择：只在本会话里覆盖，切去别的应用再回来不会丢
-  const { view: dshView, setView: setDshView } = useDshModeView();
+  const [currentView, setCurrentView] = useState<View>(readStoredView);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
@@ -183,16 +270,24 @@ function App() {
   const [openclawConfigTab, setOpenclawConfigTab] =
     useState<OpenClawConfigTab>("env");
   const [promptsApp, setPromptsApp] = useState<AppId>(() =>
-    PROMPT_APP_IDS.includes(sharedFeatureApp) ? sharedFeatureApp : "claude",
+    appHas(sharedFeatureApp, "prompts") ? sharedFeatureApp : "claude",
   );
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
+  useEffect(() => {
+    if (isAddOpen) setHasOpenedAdd(true);
+  }, [isAddOpen]);
   // 供应商搜索面板：页头按钮和 ⌘F 都能打开；换应用或离开供应商页就收起
   const [providerSearchOpen, setProviderSearchOpen] = useState(false);
+  const [connectionStatusSlot, setConnectionStatusSlot] =
+    useState<HTMLDivElement | null>(null);
+  const isQoder = activeApp === "qoder";
   useEffect(() => {
     setProviderSearchOpen(false);
   }, [activeApp, currentView]);
   // 供应商页顶部正在看的那格（直连 / 路由 / 聚合），由 SwitchModePanel 报上来。打开新增、
-  // 编辑时记下当时那格，表单按它选布局：在聚合那格打开就是聚合的简化表单。
+  // 编辑时记下当时那格（新增记在 formModeView，编辑随供应商记进 editProviderStore），
+  // 表单按它选布局：在聚合那格打开就是聚合的简化表单。
   const [providerModeView, setProviderModeView] = useState<{
     app: AppId;
     view: AppMode;
@@ -217,12 +312,7 @@ function App() {
   }, [currentView]);
 
   const { data: settingsData } = useSettingsQuery();
-  const { data: customApps = [], isLoading: customAppsLoading } =
-    useCustomAppsQuery();
-  const activeCustomApp = useMemo(
-    () => customApps.find((app) => app.id === activeCustomAppId) ?? null,
-    [customApps, activeCustomAppId],
-  );
+  useCopilotVscodeSyncNotifications(settingsData?.copilotVscode);
   // Windows 一律去掉系统标题栏，用页头里的应用内窗口按钮；Linux 由设置决定
   const useAppWindowControls =
     isWindows() || (isLinux() && (settingsData?.useAppWindowControls ?? false));
@@ -235,7 +325,10 @@ function App() {
   );
 
   const getFirstVisibleApp = (): AppId => {
-    return APP_IDS.find((app) => visibleApps[app]) ?? "claude";
+    return (
+      orderAppIds(settingsData?.appOrder).find((app) => visibleApps[app]) ??
+      "claude"
+    );
   };
 
   useEffect(() => {
@@ -250,7 +343,7 @@ function App() {
     if (!settingsData || providersPrefetchedRef.current) return;
     providersPrefetchedRef.current = true;
     for (const app of APP_IDS) {
-      if (app !== activeApp && app !== "trae-cn" && visibleApps[app]) {
+      if (app !== activeApp && visibleApps[app]) {
         void queryClient.prefetchQuery(providersQueryOptions(app));
       }
     }
@@ -287,8 +380,16 @@ function App() {
     }
   }, [activeApp, currentView]);
 
-  const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
+  // 正在编辑的供应商不放 App 的 state：开关编辑页时不让整个 App 和列表重渲染
+  const editProviderStore = useCreateEditProviderStore();
+  // 新增页和编辑页共用的表单很大，启动后空闲时先拉好（编辑页在 EditProviderHost 里预取）
+  useEffect(() => preloadOnIdle(loadAddProviderDialog), []);
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
+  const [usageModalSession, setUsageModalSession] = useState(0);
+  const openUsageScriptModal = useCallback((provider: Provider) => {
+    setUsageModalSession((n) => n + 1);
+    setUsageProvider(provider);
+  }, []);
   const [confirmAction, setConfirmAction] = useState<{
     provider: Provider;
     action: "remove" | "delete";
@@ -299,7 +400,6 @@ function App() {
   const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
   const [showEnvBanner, setShowEnvBanner] = useState(false);
 
-  const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
   const mainScrollRef = useRef<HTMLElement>(null);
   const providerScrollContainerRef = useRef<HTMLDivElement>(null);
@@ -321,10 +421,7 @@ function App() {
   }, [activeApp, currentView]);
 
   const { isRunning: isProxyRunning, takeoverStatus } = useProxyStatus();
-  const modeAppId = isModeAppId(activeApp) ? activeApp : null;
-  // DSH 的「直連 / 路由」是页内视图，由中转是否接着决定；换应用再回来时不能退回直連，
-  // 所以不写进 currentView（那会被 selectApp / 应用页归属校验重置）。
-  const dshRouteView = activeApp === "deepseek-harness" && dshView === "route";
+  const modeAppId = appHas(activeApp, "routeMode") ? activeApp : null;
   // 换了应用、新面板还没报上来时为 undefined：表单按应用实际生效的模式
   const currentModeView =
     providerModeView?.app === activeApp ? providerModeView.view : undefined;
@@ -339,8 +436,6 @@ function App() {
 
   const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
     isProxyRunning: currentAppUsesProxy && isProxyRunning,
-    // Trae CN 自己管供应商，不读通用 providers 表
-    enabled: activeApp !== "trae-cn",
   });
   const { data: piCurrentState } = usePiCurrentState(activeApp === "pi");
   const providers = useMemo(() => data?.providers ?? {}, [data]);
@@ -359,10 +454,13 @@ function App() {
     activeApp,
     isProxyRunning && isCurrentAppTakeoverActive,
   );
-  const handleEnablePiProvider = async (provider: Provider) => {
+  const handleEnablePiProvider = async (
+    provider: Provider,
+    app: AppIdWith<"piFamily">,
+  ) => {
     try {
-      await providersApi.switch(provider.id, "pi");
-      await invalidatePiProviderCaches(queryClient);
+      await providersApi.switch(provider.id, app);
+      await invalidatePiProviderCaches(queryClient, app);
       await providersApi.updateTrayMenu().catch((error) => {
         console.error(
           "Failed to update tray menu after enabling Pi provider",
@@ -370,7 +468,7 @@ function App() {
         );
       });
       toast.success(
-        t("pi.provider.enabled", {
+        t(`${app}.provider.enabled`, {
           defaultValue: "已在 Pi 中启用",
         }),
         { closeButton: true },
@@ -378,7 +476,7 @@ function App() {
     } catch (error) {
       const detail = extractErrorMessage(error);
       toast.error(
-        t("pi.provider.enableFailed", {
+        t(`${app}.provider.enableFailed`, {
           defaultValue: "无法在 Pi 中启用此供应商",
         }),
         {
@@ -388,6 +486,37 @@ function App() {
         },
       );
     }
+  };
+
+  // Kimi「添加」只写进 config.toml、不改默认模型；「切换」走 switchProvider。
+  // Copilot CLI 的自带模型卡同理：「添加」只写进 providers.json，默认模型在 copilot 里用 /model 选
+  const handleAddNativeProvider = async (
+    provider: Provider,
+    app: "kimi" | "copilot" | "qoder",
+  ) => {
+    try {
+      await providersApi.addToLiveConfig(provider.id, app);
+    } catch (error) {
+      toast.error(
+        t("notifications.addFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+        { closeButton: true },
+      );
+      return;
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ["providers", app] });
+    }
+    await providersApi.updateTrayMenu().catch((error) => {
+      console.error(
+        "Failed to update tray menu after adding provider to config",
+        error,
+      );
+    });
+    toast.success(
+      t("notifications.addToConfigSuccess", { defaultValue: "已添加到配置" }),
+      { closeButton: true },
+    );
   };
 
   const disableOmoMutation = useDisableCurrentOmo();
@@ -437,12 +566,32 @@ function App() {
             await queryClient.invalidateQueries({
               queryKey: ["providers", event.appType],
             });
-            if (event.appType === "pi") {
-              await invalidatePiProviderCaches(queryClient);
+            // 托盘里添加累加式应用的供应商时，主界面的「已添加」也要跟上
+            await refreshAdditiveLiveState(queryClient, event.appType);
+            if (event.appType === "claude") {
+              // 托盘切卡、应用项目同样可能把默认登录收成新账号
+              await invalidateClaudeOfficialLoginCaches(queryClient);
             }
-            if (event.appType === "deepseek-harness") {
-              await invalidateDshProviderCaches(queryClient);
+            if (event.appType === "agy") {
+              // 托盘切卡同样可能切换 Antigravity 网关或绑定账号；只等快速的登录状态，额度后台异步刷新
+              await invalidateAgyLoginCaches(queryClient, {
+                awaitQuota: false,
+              });
             }
+            if (event.appType === "grokbuild") {
+              // 托盘切卡同样可能把 Grok CLI 原登录收成新账号、换成绑定的号
+              await invalidateGrokCliLoginCaches(queryClient);
+            }
+            // 切换会顺带刷新托管 ChatGPT 账号的令牌（托盘切换也一样）：
+            // 重查停在失败上的账号额度，免得主界面一直显示旧的「登录过期」
+            await queryClient.invalidateQueries({
+              predicate: (query) =>
+                query.queryKey[0] === "codex_oauth" &&
+                query.queryKey[1] === "quota" &&
+                (query.state.status === "error" ||
+                  (query.state.data as SubscriptionQuota | undefined)
+                    ?.success === false),
+            });
           },
         );
         if (!active) {
@@ -470,6 +619,12 @@ function App() {
       console.error("[App] Failed to update tray menu", error);
     }
   });
+
+  // 开启统一会话历史后的后台迁入跑完了：提示用户现在可以重启 Codex
+  useTauriEvent<CodexUnifyMigrationFinished>(
+    CODEX_UNIFY_MIGRATION_FINISHED_EVENT,
+    (payload) => showCodexUnifyMigrationFinished(payload, t),
+  );
 
   // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
   // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
@@ -531,6 +686,22 @@ function App() {
     },
   );
 
+  // Codex / Grok Build 跟随系统代理发请求：发往本地路由的请求被系统代理接走时客户端只看到
+  // 空正文 502，CC Switch 这边没有日志（#9221），进入路由时后端自检一次，没回来就提示。
+  useTauriEvent<{ appType: AppId; origin: string }>(
+    "proxy-loopback-hijacked",
+    (payload) => {
+      const app = APP_DISPLAY_NAME[payload.appType] ?? payload.appType;
+      toast.warning(
+        t("notifications.proxyLoopbackHijacked", {
+          app,
+          origin: payload.origin,
+        }),
+        { duration: 15000 },
+      );
+    },
+  );
+
   useEffect(() => {
     // settingsData 未加载时跳过，避免用 fallback false 覆盖 Rust 侧已设好的装饰状态
     if (!settingsData) return;
@@ -545,6 +716,144 @@ function App() {
 
     void syncWindowDecorations();
   }, [useAppWindowControls, settingsData]);
+
+  useEffect(() => {
+    if (!isLinux() || !useAppWindowControls) return;
+
+    const win = getCurrentWindow();
+    let active = true;
+    let revision = 0;
+    let canResize = false;
+    let nativeScale = 1;
+    const unlisteners: (() => void)[] = [];
+    let cursor:
+      | {
+          target: HTMLElement | SVGElement;
+          value: string;
+          priority: string;
+          applied: string;
+        }
+      | undefined;
+    const restoreCursor = () => {
+      if (
+        cursor &&
+        cursor.target.style.cursor === cursor.applied &&
+        cursor.target.style.getPropertyPriority("cursor") === "important"
+      ) {
+        cursor.target.style.setProperty(
+          "cursor",
+          cursor.value,
+          cursor.priority,
+        );
+      }
+      cursor = undefined;
+    };
+    const refresh = async () => {
+      const current = ++revision;
+      canResize = false;
+      restoreCursor();
+      try {
+        const [maximized, fullscreen, resizable, scale] = await Promise.all([
+          win.isMaximized(),
+          win.isFullscreen(),
+          win.isResizable(),
+          win.scaleFactor(),
+        ]);
+        if (active && current === revision) {
+          canResize = resizable && !maximized && !fullscreen;
+          nativeScale = scale;
+        }
+      } catch (error) {
+        console.error("[App] Failed to read window resize state", error);
+      }
+    };
+    const edgeCursor = ({ clientX: x, clientY: y }: MouseEvent) => {
+      if (
+        !canResize ||
+        x < 0 ||
+        y < 0 ||
+        x >= window.innerWidth ||
+        y >= window.innerHeight
+      ) {
+        return "";
+      }
+      // 与 tauri-runtime-wry 的 GTK 边缘宽度（5 × scale，GDK 坐标）对齐，
+      // 再从 GDK 坐标转换为 CSS 像素，兼容显示缩放和 WebView 缩放。
+      const inset = (5 * nativeScale * nativeScale) / window.devicePixelRatio;
+      const horizontal =
+        x < inset ? -1 : x >= window.innerWidth - inset ? 1 : 0;
+      const vertical = y < inset ? -1 : y >= window.innerHeight - inset ? 1 : 0;
+      if (horizontal && vertical) {
+        return horizontal === vertical ? "nwse-resize" : "nesw-resize";
+      }
+      return horizontal ? "ew-resize" : vertical ? "ns-resize" : "";
+    };
+    const onMouseMove = (event: MouseEvent) => {
+      const value = edgeCursor(event);
+      const target = event.target;
+      if (
+        !value ||
+        !(target instanceof HTMLElement || target instanceof SVGElement)
+      ) {
+        restoreCursor();
+        return;
+      }
+      if (cursor?.target !== target) {
+        restoreCursor();
+        cursor = {
+          target,
+          value: target.style.cursor,
+          priority: target.style.getPropertyPriority("cursor"),
+          applied: "",
+        };
+      }
+      if (cursor.applied !== value) {
+        cursor.applied = value;
+        target.style.setProperty("cursor", value, "important");
+      }
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const drag = event.target.getAttribute("data-tauri-drag-region");
+      if (
+        event.button === 0 &&
+        drag !== null &&
+        drag !== "false" &&
+        edgeCursor(event)
+      ) {
+        // 保留 GTK 原生缩放，阻止 Tauri 的 document 冒泡监听再发起窗口移动。
+        event.stopPropagation();
+      }
+    };
+
+    document.addEventListener("mousemove", onMouseMove, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    document.documentElement.addEventListener("mouseleave", restoreCursor);
+    window.addEventListener("blur", restoreCursor);
+    for (const listener of [
+      win.onResized(refresh),
+      win.onScaleChanged(refresh),
+    ]) {
+      void listener
+        .then((unlisten) => {
+          if (active) unlisteners.push(unlisten);
+          else unlisten();
+        })
+        .catch((error) =>
+          console.error("[App] Failed to listen for window resize", error),
+        );
+    }
+    void refresh();
+    return () => {
+      active = false;
+      unlisteners.forEach((unlisten) => unlisten());
+      document.removeEventListener("mousemove", onMouseMove, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+      document.documentElement.removeEventListener("mouseleave", restoreCursor);
+      window.removeEventListener("blur", restoreCursor);
+      restoreCursor();
+    };
+  }, [useAppWindowControls]);
 
   useEffect(() => {
     const checkEnvOnStartup = async () => {
@@ -616,10 +925,14 @@ function App() {
     checkSkillsMigration();
   }, [t, queryClient]);
 
+  const prevActiveAppRef = useRef<AppId>(activeApp);
   useEffect(() => {
+    if (prevActiveAppRef.current === activeApp) return;
+    prevActiveAppRef.current = activeApp;
+
     const checkEnvOnSwitch = async () => {
       try {
-        if (activeApp === "mcode") return;
+        if (!(ENV_CHECK_APPS as readonly string[]).includes(activeApp)) return;
         const conflicts = await checkEnvConflicts(activeApp);
 
         if (conflicts.length > 0) {
@@ -665,7 +978,7 @@ function App() {
   // 面板的 appId 跟着 activeApp 走，开着切应用会把 A 应用的供应商保存进 B 应用
   const closeProviderPanels = () => {
     setIsAddOpen(false);
-    setEditingProvider(null);
+    editProviderStore.close();
     setUsageProvider(null);
   };
 
@@ -714,15 +1027,10 @@ function App() {
     setCurrentView("customAppProviders");
   };
 
-  useEffect(() => {
-    if (
-      currentView === "customAppProviders" &&
-      !customAppsLoading &&
-      !activeCustomApp
-    ) {
-      setCurrentView("customApps");
-    }
-  }, [currentView, customAppsLoading, activeCustomApp]);
+  const selectCustomAppById = (id: string) => {
+    const app = customApps.find((item) => item.id === id);
+    if (app) selectCustomApp(app);
+  };
 
   const openPage = (page: GlobalPage | "settings") => {
     if (page === "settings") {
@@ -738,11 +1046,22 @@ function App() {
     if (page === "prompts" && currentViewRef.current !== "prompts") {
       // 提示词页默认选中侧栏里最后选的那个应用
       setPromptsApp(
-        PROMPT_APP_IDS.includes(sharedFeatureApp) ? sharedFeatureApp : "claude",
+        appHas(sharedFeatureApp, "prompts") ? sharedFeatureApp : "claude",
       );
     }
     setCurrentView(page);
   };
+
+  // 当前自定义应用被删除（或切到别处）后，不停留在空的供应商页。
+  useEffect(() => {
+    if (
+      currentView === "customAppProviders" &&
+      !customAppsLoading &&
+      !activeCustomApp
+    ) {
+      setCurrentView("customApps");
+    }
+  }, [currentView, customAppsLoading, activeCustomApp]);
   useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
 
   useTrayNavigation((navigation) => {
@@ -783,6 +1102,24 @@ function App() {
         event.preventDefault();
         openSettingsRef.current("general");
         return;
+      }
+      // 界面缩放：= / +（含小键盘）放大、- 缩小、0 复原，档位见 ZOOM_LEVELS
+      if (mod && !event.altKey) {
+        if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          stepZoom(1);
+          return;
+        }
+        if (event.key === "-") {
+          event.preventDefault();
+          stepZoom(-1);
+          return;
+        }
+        if (event.key === "0") {
+          event.preventDefault();
+          setZoom(1);
+          return;
+        }
       }
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -834,7 +1171,6 @@ function App() {
     editorSave?: ProviderEditorSave;
   }) => {
     await updateProvider(provider, originalId, editorSave);
-    setEditingProvider(null);
   };
 
   const handleConfirmAction = async () => {
@@ -849,51 +1185,31 @@ function App() {
       } catch (error) {
         const detail = extractErrorMessage(error);
         const description =
-          activeApp === "pi"
-            ? translatePiProviderMutationError(detail, t) || detail
-            : detail;
-        if (activeApp === "pi") {
-          void invalidatePiProviderCaches(queryClient).catch(() => undefined);
-        }
-        if (activeApp === "deepseek-harness") {
-          void invalidateDshProviderCaches(queryClient).catch(() => undefined);
-        }
+          (appHas(activeApp, "piFamily")
+            ? translatePiProviderMutationError(detail, t)
+            : activeApp === "kimi"
+              ? translateKimiProviderMutationError(detail, t)
+              : "") || detail;
+        // 默认模型可能在客户端里改过、页面还是旧的：失败了也重读，让「默认」和移除按钮跟上
+        void refreshAdditiveLiveState(queryClient, activeApp).catch(
+          () => undefined,
+        );
         toast.error(t("notifications.removeFromConfigFailed"), {
           description: description || t("common.unknown"),
           closeButton: true,
         });
         return;
       }
-      if (activeApp === "pi") {
-        await invalidatePiProviderCaches(queryClient);
-      }
-      if (activeApp === "deepseek-harness") {
-        await invalidateDshProviderCaches(queryClient);
-      }
-      // Invalidate queries to refresh the isInConfig state
-      if (activeApp === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-      } else if (activeApp === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      } else if (activeApp === "hermes") {
-        await queryClient.invalidateQueries({
-          queryKey: hermesKeys.liveProviderIds,
-        });
-      } else if (activeApp === "mcode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", "mcode"],
-        });
-      }
+      await refreshAdditiveLiveState(queryClient, activeApp);
+      await providersApi.updateTrayMenu().catch((error) => {
+        console.error(
+          "Failed to update tray menu after removing provider from config",
+          error,
+        );
+      });
       toast.success(
-        activeApp === "pi"
-          ? t("pi.provider.removed", {
+        appHas(activeApp, "piFamily")
+          ? t(`${activeApp}.provider.removed`, {
               defaultValue: "已从 Pi 移除",
             })
           : t("notifications.removeFromConfigSuccess", {
@@ -929,20 +1245,10 @@ function App() {
   };
 
   const handleDuplicateProvider = async (provider: Provider) => {
-    // DSH 官方路由按固定 key 绑定原生适配器，复制后会与官方路由冲突。
-    if (
-      activeApp === "deepseek-harness" &&
-      (provider.id === "deepseek-official" ||
-        provider.meta?.providerType === "dsh_deepseek")
-    ) {
-      toast.error(
-        t("deepseekHarness.officialNotCopyable", {
-          defaultValue: "官方 DeepSeek 路由不可复制",
-        }),
-      );
-      return;
-    }
-
+    // CodeBuddy's provider key is the model id sent upstream and is locked in
+    // the editor, so a "-copy" key would be an unusable model. Cards hide the
+    // action; this guards any other caller.
+    if (activeApp === "codebuddy") return;
     if (
       activeApp === "opencode" &&
       provider.category !== "omo" &&
@@ -971,8 +1277,11 @@ function App() {
       }
     }
 
-    const newSortIndex =
-      provider.sortIndex !== undefined ? provider.sortIndex + 1 : undefined;
+    const { newSortIndex, updates: sortUpdates } = planDuplicateSortOrder(
+      provider,
+      providers,
+      i18n.language ?? "",
+    );
 
     const duplicatedProvider: Omit<Provider, "id" | "createdAt"> & {
       providerKey?: string;
@@ -992,8 +1301,9 @@ function App() {
       activeApp === "opencode" ||
       activeApp === "openclaw" ||
       activeApp === "hermes" ||
+      activeApp === "zcode" ||
       activeApp === "pi" ||
-      activeApp === "deepseek-harness"
+      activeApp === "omp"
     ) {
       let liveProviderIds: string[] = [];
       try {
@@ -1013,19 +1323,20 @@ function App() {
                     queryKey: hermesKeys.liveProviderIds,
                     queryFn: () => providersApi.getHermesLiveProviderIds(),
                   })
-                : activeApp === "pi"
-                  ? (
-                      await queryClient.ensureQueryData({
-                        queryKey: ["pi", "currentState"],
-                        queryFn: () => piApi.getCurrentState(),
-                      })
-                    ).enabledProviderIds
+                : activeApp === "zcode"
+                  ? await queryClient.ensureQueryData({
+                      queryKey: zcodeKeys.liveProviderIds,
+                      queryFn: () => providersApi.getZCodeLiveProviderIds(),
+                    })
                   : (
                       await queryClient.ensureQueryData({
-                        queryKey: dshKeys.currentState,
-                        queryFn: () => dshApi.getCurrentState(),
+                        queryKey: [activeApp, "currentState"],
+                        queryFn: () =>
+                          piApi.getCurrentState(
+                            activeApp === "omp" ? "omp" : "pi",
+                          ),
                       })
-                    ).providerIds;
+                    ).enabledProviderIds;
       } catch (error) {
         console.error(
           "[App] Failed to load live provider IDs for duplication",
@@ -1047,40 +1358,70 @@ function App() {
         existingKeys,
       );
       duplicatedProvider.addToLive = false;
-    } else if (activeApp === "mcode") {
+    } else if (
+      activeApp === "mcode" ||
+      activeApp === "dsh" ||
+      activeApp === "kimi"
+    ) {
       // The MCode list already includes its live custom nodes; the backend
       // rejects a key that MCode itself owns.
       duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
         provider.id,
         Object.keys(providers),
       );
+      if (activeApp === "kimi") {
+        const models = duplicatedProvider.settingsConfig.models ?? {};
+        duplicatedProvider.settingsConfig.models = Object.fromEntries(
+          Object.entries(models).map(([key, value]) => [
+            `${duplicatedProvider.providerKey}/${key.startsWith(`${provider.id}/`) ? key.slice(provider.id.length + 1) : key}`,
+            {
+              ...(value as Record<string, unknown>),
+              provider: duplicatedProvider.providerKey,
+            },
+          ]),
+        );
+        duplicatedProvider.addToLive = false;
+      }
+    } else if (activeApp === "workbuddy") {
+      // WorkBuddy model IDs are unique across models.json, so a copy that kept
+      // the same models would collide; keep it out of the file until edited.
+      duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
+        provider.id,
+        Object.keys(providers),
+      );
+      duplicatedProvider.addToLive = false;
+    } else if (activeApp === "agy") {
+      // Copy the launch profile without switching the global agy login.
+      duplicatedProvider.addToLive = false;
+    } else if (activeApp === "copilot") {
+      // 自带模型卡的 id 就是 providers.json 里的供应商名，副本另起一个；官方卡仍用随机 id。
+      // 副本都先不写进 providers.json（官方卡本来就不写）
+      if (!isOfficialAccount(activeApp, provider)) {
+        // 后端要求供应商名不超过 64 个字符：给「-copy-N」留出位置再截断
+        const base =
+          normalizeCopilotProviderId(provider.id).slice(
+            0,
+            COPILOT_PROVIDER_ID_MAX - "-copy-999".length,
+          ) || "copilot";
+        duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
+          base,
+          Object.keys(providers),
+        );
+      }
+      duplicatedProvider.addToLive = false;
     }
 
-    if (provider.sortIndex !== undefined) {
-      const updates = Object.values(providers)
-        .filter(
-          (p) =>
-            p.sortIndex !== undefined &&
-            p.sortIndex >= newSortIndex! &&
-            p.id !== provider.id,
-        )
-        .map((p) => ({
-          id: p.id,
-          sortIndex: p.sortIndex! + 1,
-        }));
-
-      if (updates.length > 0) {
-        try {
-          await providersApi.updateSortOrder(updates, activeApp);
-        } catch (error) {
-          console.error("[App] Failed to update sort order", error);
-          toast.error(
-            t("provider.sortUpdateFailed", {
-              defaultValue: "排序更新失败",
-            }),
-          );
-          return; // 如果排序更新失败，不继续添加
-        }
+    if (sortUpdates.length > 0) {
+      try {
+        await providersApi.updateSortOrder(sortUpdates, activeApp);
+      } catch (error) {
+        console.error("[App] Failed to update sort order", error);
+        toast.error(
+          t("provider.sortUpdateFailed", {
+            defaultValue: "排序更新失败",
+          }),
+        );
+        return; // 如果排序更新失败，不继续添加
       }
     }
 
@@ -1150,7 +1491,7 @@ function App() {
 
   // 应用页 ⋯ →「查看此应用的用量」：带上这个应用的筛选（Claude Desktop 的流量并在 Claude 里）
   const usageAppOf = (app: AppId): AppTypeFilter | null => {
-    const type = app === "claude-desktop" ? "claude" : app;
+    const type = sharedFeatureAppOf(app);
     return (KNOWN_APP_TYPES as ReadonlyArray<string>).includes(type)
       ? (type as AppTypeFilter)
       : null;
@@ -1204,8 +1545,6 @@ function App() {
     </DropdownMenu>
   );
 
-  const providerListView = currentView === "providers" || dshRouteView;
-
   const appPageName =
     currentView === "workspace"
       ? t("appPage.workspace")
@@ -1213,17 +1552,26 @@ function App() {
         ? t("appPage.openclawConfig")
         : currentView === "hermesMemory"
           ? t("appPage.memory")
-          : t("appPage.providers");
+          : undefined;
 
   const renderAppPageHeader = () => (
     <AppPageHeader
       variant="app"
       icon={<AppGlyph app={activeApp} size={20} badgeClassName="bg-app" />}
       title={APP_DISPLAY_NAME[activeApp]}
+      truncateTitle={currentView === "providers" && Boolean(modeAppId)}
+      titleExtra={
+        currentView === "providers" && modeAppId ? (
+          <div
+            ref={setConnectionStatusSlot}
+            className="ms-2 flex min-w-0 max-w-[280px] items-center"
+          />
+        ) : undefined
+      }
       subtitle={
         activeApp === "openclaw" ||
         activeApp === "hermes" ||
-        activeApp === "deepseek-harness"
+        (currentView === "providers" && modeAppId)
           ? undefined
           : appPageName
       }
@@ -1231,6 +1579,10 @@ function App() {
         <>
           {currentView === "providers" &&
             activeApp !== "mcode" &&
+            activeApp !== "dsh" &&
+            activeApp !== "kimi" &&
+            activeApp !== "workbuddy" &&
+            !isQoder &&
             (settingsData?.showProfileSwitcher ?? false) && (
               <ProfileSwitcher activeApp={activeApp} />
             )}
@@ -1244,43 +1596,49 @@ function App() {
               <ExternalLink className="h-3.5 w-3.5" />
             </Button>
           )}
-          {providerListView && (settingsData?.showProviderSearch ?? true) && (
-            <HoverTip
-              content={t("provider.searchButtonTip", {
-                shortcut: isMac() ? "⌘F" : "Ctrl+F",
-              })}
-            >
-              <Button
-                variant="quiet"
-                size="icon-compact"
-                className="h-8 w-8"
-                aria-label={t("provider.searchAriaLabel")}
-                aria-pressed={providerSearchOpen}
-                onClick={() => setProviderSearchOpen((open) => !open)}
+          {currentView === "providers" &&
+            (settingsData?.showProviderSearch ?? true) && (
+              <HoverTip
+                content={t("provider.searchButtonTip", {
+                  shortcut: isMac() ? "⌘F" : "Ctrl+F",
+                })}
               >
-                <Search className="h-4 w-4" />
-              </Button>
-            </HoverTip>
-          )}
-          {providerListView && (
+                <Button
+                  variant="quiet"
+                  size="icon-compact"
+                  className="h-8 w-8"
+                  aria-label={t("provider.searchAriaLabel")}
+                  aria-pressed={providerSearchOpen}
+                  onClick={() => setProviderSearchOpen((open) => !open)}
+                >
+                  <Search className="h-4 w-4" />
+                </Button>
+              </HoverTip>
+            )}
+          {currentView === "providers" && (
             <Button
               variant="solid"
               size="regular"
+              data-tour="add-provider"
               onClick={() => openAddProvider(currentModeView)}
             >
               <Plus className="h-4 w-4" />
               {t("provider.addProvider")}
             </Button>
           )}
-          {currentView === "hermesMemory" && <HermesMemorySaveButton />}
+          {currentView === "hermesMemory" && (
+            <Suspense fallback={null}>
+              <HermesMemorySaveButton />
+            </Suspense>
+          )}
           {appMenu}
         </>
       }
     />
   );
 
-  // OpenClaw / Hermes 用下划线页签做页面导航。
-  // DSH 那一行是两个连接模式（直連 / 路由），所以按模式用分段控件。
+  // OpenClaw / Hermes 没有模式 tab，那一行放它们自己的页面导航。
+  // 换整块内容的是页面导航，用下划线页签；分段控件只留给模式和页内筛选。
   const renderAppSegments = () => {
     if (activeApp === "openclaw") {
       return (
@@ -1315,38 +1673,36 @@ function App() {
         </div>
       );
     }
-    // DeepSeek Harness 跟 Claude Code 一样：直连（原生供应商）/ 路由（CC Switch 中转）
-    if (activeApp === "deepseek-harness") {
-      return (
-        <DshModeBar
-          providers={Object.values(providers)}
-          view={dshView === "route" ? "dshRelay" : "providers"}
-          onViewChange={(view) =>
-            setDshView(view === "dshRelay" ? "route" : "direct")
-          }
-        />
-      );
-    }
     return null;
   };
 
   const listCallbacks = {
-    onEdit: (provider: Provider) => {
-      setFormModeView(currentModeView);
-      setEditingProvider(provider);
-    },
+    onEdit: (provider: Provider) =>
+      editProviderStore.open(provider, currentModeView),
     onDelete: (provider: Provider) =>
       setConfirmAction({ provider, action: "delete" }),
     onDuplicate: handleDuplicateProvider,
-    onConfigureUsage: setUsageProvider,
+    onConfigureUsage: openUsageScriptModal,
     onOpenWebsite: handleOpenWebsite,
-    onOpenTerminal: activeApp === "claude" ? setTerminalProvider : undefined,
+    onOpenTerminal:
+      activeApp === "claude" ||
+      activeApp === "codex" ||
+      activeApp === "agy" ||
+      activeApp === "grokbuild" ||
+      activeApp === "copilot"
+        ? setTerminalProvider
+        : undefined,
     onCreate: () => openAddProvider(currentModeView),
     searchOpen: providerSearchOpen,
     onSearchOpenChange: setProviderSearchOpen,
   };
 
   const renderProviderList = () => {
+    // Trae CN 的自定义模型列表在 Trae 云端，页面自成一套（模式 + 供应商 + 应用/清空）。
+    if (activeApp === "trae-cn") {
+      return <TraeCnPage />;
+    }
+
     if (modeAppId) {
       const startupFailure = startupFailures.find(
         (failure) => failure.appType === modeAppId,
@@ -1355,6 +1711,7 @@ function App() {
         <SwitchModePanel
           key={modeAppId}
           app={modeAppId}
+          statusSlot={connectionStatusSlot}
           providers={providers}
           currentProviderId={currentProviderId}
           isLoading={isLoading}
@@ -1377,64 +1734,81 @@ function App() {
       );
     }
 
+    const providerList = (
+      <ProviderList
+        {...listCallbacks}
+        providers={providers}
+        currentProviderId={currentProviderId}
+        appId={activeApp}
+        isLoading={isLoading}
+        onSwitch={(provider) =>
+          void (appHas(activeApp, "piFamily")
+            ? handleEnablePiProvider(provider, activeApp)
+            : activeApp === "kimi" ||
+                activeApp === "copilot" ||
+                activeApp === "qoder"
+              ? handleAddNativeProvider(provider, activeApp)
+              : switchProvider(provider))
+        }
+        onRemoveFromConfig={
+          appHas(activeApp, "additive")
+            ? (provider) => setConfirmAction({ provider, action: "remove" })
+            : undefined
+        }
+        onDisableOmo={activeApp === "opencode" ? handleDisableOmo : undefined}
+        onDisableOmoSlim={
+          activeApp === "opencode" ? handleDisableOmoSlim : undefined
+        }
+        onSetAsDefault={
+          activeApp === "openclaw" ||
+          activeApp === "opencode" ||
+          activeApp === "qoder"
+            ? (provider, modelId) => void setAsDefaultModel(provider, modelId)
+            : activeApp === "hermes" || activeApp === "kimi"
+              ? (provider) => void switchProvider(provider)
+              : undefined
+        }
+      />
+    );
+
+    // DSH 与 Codex 的 SwitchModePanel 使用同一套页面骨架：模式行固定在独立滚动区上方，
+    // 不再塞进已经带 px-6 的通用滚动容器里造成二次缩进。路由页始终展示供应商列表；
+    // 实际接管后只在列表上方追加默认折叠的中转状态与恢复策略，不能替代供应商管理。
+    if (activeApp === "dsh") {
+      return (
+        <>
+          <DshModeBar
+            providers={Object.values(providers)}
+            view={dshView}
+            onViewChange={setDshView}
+          />
+          <div
+            ref={providerScrollContainerRef}
+            id="main-content"
+            className="min-h-0 flex-1 overflow-y-auto scroll-stable overflow-x-hidden px-6 pb-12 pt-3"
+          >
+            {dshView === "dshRelay" ? (
+              <DshRelayPanel fallback={providerList} />
+            ) : (
+              providerList
+            )}
+          </div>
+        </>
+      );
+    }
+
     return (
       <div
         ref={providerScrollContainerRef}
         id="main-content"
         className="min-h-0 flex-1 overflow-y-auto scroll-stable overflow-x-hidden px-6 pb-12 pt-4"
       >
-        <div className="space-y-4">
-          {activeApp === "deepseek-harness" && (
-            <DshRelayNotice view={dshView === "route" ? "route" : "direct"} />
-          )}
-          <ProviderList
-            {...listCallbacks}
-            dshRelayView={dshRouteView}
-            providers={providers}
-            currentProviderId={currentProviderId}
-            appId={activeApp}
-            isLoading={isLoading}
-            onSwitch={(provider) =>
-              void (activeApp === "pi"
-                ? handleEnablePiProvider(provider)
-                : switchProvider(provider))
-            }
-            onRemoveFromConfig={
-              activeApp === "opencode" ||
-              activeApp === "openclaw" ||
-              activeApp === "hermes" ||
-              activeApp === "pi" ||
-              activeApp === "mcode" ||
-              activeApp === "deepseek-harness"
-                ? (provider) => setConfirmAction({ provider, action: "remove" })
-                : undefined
-            }
-            onDisableOmo={
-              activeApp === "opencode" ? handleDisableOmo : undefined
-            }
-            onDisableOmoSlim={
-              activeApp === "opencode" ? handleDisableOmoSlim : undefined
-            }
-            onSetAsDefault={
-              activeApp === "openclaw"
-                ? (provider, modelId) =>
-                    void setAsDefaultModel(provider, modelId)
-                : activeApp === "hermes"
-                  ? (provider) => void switchProvider(provider)
-                  : undefined
-            }
-          />
-        </div>
+        <div className="space-y-4">{providerList}</div>
       </div>
     );
   };
 
   const renderAppPage = () => {
-    // Trae CN 是自包含页面（供应商 + 模式 + 应用），不走通用 provider 列表。
-    if (activeApp === "trae-cn") {
-      return <TraeCnPage />;
-    }
-
     const body = (() => {
       switch (currentView) {
         case "workspace":
@@ -1483,8 +1857,6 @@ function App() {
               <HermesMemoryPanel onOpenWebUI={openHermesWebUI} />
             </div>
           );
-        case "dshRelay":
-          return renderProviderList();
         default:
           return renderProviderList();
       }
@@ -1532,6 +1904,11 @@ function App() {
                   </Badge>
                 </>
               }
+              actions={
+                <span data-tour="auth-refresh" className="inline-flex">
+                  <RefreshAllQuotaButton />
+                </span>
+              }
             />
             <div
               id="main-content"
@@ -1542,6 +1919,14 @@ function App() {
               </div>
             </div>
           </>
+        );
+      case "customApps":
+        return (
+          <CustomAppsPage
+            onOpenProviders={(id) => {
+              selectCustomAppById(id);
+            }}
+          />
         );
       case "mcp":
         return (
@@ -1558,12 +1943,19 @@ function App() {
             onNavigationBlockedChange={setSkillsNavigationBusy}
           />
         );
+      case "plugins":
+        return (
+          <PluginsPage
+            apps={APP_IDS_WITH.plugins.filter((app) => visibleApps[app])}
+            initialApp={appHas(activeApp, "plugins") ? activeApp : "claude"}
+          />
+        );
       case "prompts":
         return (
           <div id="main-content" className="flex min-h-0 flex-1 flex-col">
             <PromptPanel
               appId={promptsApp}
-              apps={PROMPT_APP_IDS.filter(
+              apps={APP_IDS_WITH.prompts.filter(
                 (app) =>
                   visibleApps[app] ||
                   (app === "claude" && visibleApps["claude-desktop"]) ||
@@ -1584,8 +1976,6 @@ function App() {
             onOpenTerminalSettings={() => openSettings("general")}
           />
         );
-      case "customApps":
-        return <CustomAppsPage />;
       case "apps":
         return <AppsPage />;
       default:
@@ -1594,9 +1984,6 @@ function App() {
   };
 
   const renderContent = () => {
-    if (currentView === "customAppProviders" && activeCustomApp) {
-      return <CustomAppProvidersPage app={activeCustomApp} />;
-    }
     if (currentView === "settings") {
       return (
         <SettingsPage
@@ -1606,6 +1993,13 @@ function App() {
           onOpenApps={() => setCurrentView("apps")}
           onOpenApp={selectApp}
         />
+      );
+    }
+    if (currentView === "customAppProviders") {
+      return activeCustomApp ? (
+        <CustomAppProvidersPage app={activeCustomApp} />
+      ) : (
+        <CustomAppsPage onOpenProviders={selectCustomAppById} />
       );
     }
     return isAppPage(currentView) ? renderAppPage() : renderGlobalPage();
@@ -1622,9 +2016,9 @@ function App() {
           visibleApps={visibleApps}
           customApps={customApps}
           activeCustomAppId={activeCustomAppId}
+          settingsSection={settingsSection}
           onSelectApp={selectApp}
           onSelectCustomApp={selectCustomApp}
-          settingsSection={settingsSection}
           onSelectPage={openPageFromNav}
           onSelectSettingsSection={(section) => {
             setAppConfigScrollTarget(undefined);
@@ -1674,48 +2068,45 @@ function App() {
             }
             className="flex min-h-0 flex-1 flex-col"
           >
-            {renderContent()}
+            <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
           </div>
         </main>
       </div>
 
-      <AddProviderDialog
-        open={isAddOpen}
-        onOpenChange={setIsAddOpen}
-        appId={activeApp}
-        onSubmit={addProvider}
-        modeView={formModeView}
-      />
+      <Suspense fallback={null}>
+        {(isAddOpen || hasOpenedAdd) && (
+          <AddProviderDialog
+            open={isAddOpen}
+            onOpenChange={setIsAddOpen}
+            appId={activeApp}
+            onSubmit={addProvider}
+            modeView={formModeView}
+          />
+        )}
 
-      <EditProviderDialog
-        open={Boolean(editingProvider)}
-        provider={effectiveEditingProvider}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingProvider(null);
-          }
-        }}
-        onSubmit={handleEditProvider}
-        appId={activeApp}
-        isProxyTakeover={isCurrentAppTakeoverActive}
-        isCurrent={effectiveEditingProvider?.id === currentProviderId}
-        modeView={formModeView}
-      />
-
-      {effectiveUsageProvider && (
-        <UsageScriptModal
-          key={effectiveUsageProvider.id}
-          provider={effectiveUsageProvider}
+        <EditProviderHost
+          store={editProviderStore}
           appId={activeApp}
-          isOpen={Boolean(usageProvider)}
-          onClose={() => setUsageProvider(null)}
-          onSave={(script) => {
-            if (usageProvider) {
-              void saveUsageScript(usageProvider, script);
-            }
-          }}
+          onSubmit={handleEditProvider}
+          isProxyTakeover={isCurrentAppTakeoverActive}
+          currentProviderId={currentProviderId}
         />
-      )}
+
+        {effectiveUsageProvider && (
+          <UsageScriptModal
+            key={`${activeApp}:${effectiveUsageProvider.id}:${usageModalSession}`}
+            provider={effectiveUsageProvider}
+            appId={activeApp}
+            isOpen={Boolean(usageProvider)}
+            onClose={() => setUsageProvider(null)}
+            onSave={(script) => {
+              if (usageProvider) {
+                void saveUsageScript(usageProvider, script);
+              }
+            }}
+          />
+        )}
+      </Suspense>
 
       <OpenTerminalDialog
         provider={terminalProvider}
@@ -1776,7 +2167,18 @@ function App() {
       />
 
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      <FirstRunNoticeDialog
+        onBeforeOpen={() => {
+          // 教程要圈的元素都在供应商页上：从设置 → 关于重新打开时先回到这一页
+          closeProviderPanels();
+          setCurrentView("providers");
+        }}
+        onNavigatePage={(page) => {
+          closeProviderPanels();
+          if (page === "usage") setUsageAppFilter("all");
+          setCurrentView(page);
+        }}
+      />
       <NewLayoutDialog />
       <WhatsNewNotice />
     </WindowControlsContext.Provider>

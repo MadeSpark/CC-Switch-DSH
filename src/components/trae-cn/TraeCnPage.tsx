@@ -8,16 +8,17 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Route,
   Trash2,
 } from "lucide-react";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { Button } from "@/components/ui/button";
+import { HelpTip } from "@/components/ui/help-tip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
-import { MODE_TONE, ModeTabs } from "@/components/providers/mode/ModeTabs";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
@@ -254,15 +255,25 @@ export function TraeCnPage() {
 
   // 路由模式必须有一个可用的供应商（比如删掉了当前路由的那家）：没有就落到第一个。
   // 存量 direct 配置也在这里被改写成 route：直连在 Trae 侧统计不到 token 用量，已下线。
+  // 同一次改写只做一次：写完后 refresh 可能先把旧状态读回来，反复 setMode 会把去抖同步一直往后推，
+  // 结果一次都同步不出去。
+  const autoModeTarget = useRef<string | null>(null);
+
   useEffect(() => {
     if (!state || (state.mode !== "route" && state.mode !== "direct")) return;
     if (providers.length === 0) return;
     const current = state.activeProviderId;
-    if (current && providers.some((provider) => provider.id === current)) return;
-    const fallback = providers[0].id;
+    const currentIsValid = Boolean(
+      current && providers.some((provider) => provider.id === current),
+    );
+    if (state.mode === "route" && currentIsValid) return;
+    const nextProviderId = currentIsValid ? current : providers[0].id;
+    const target = `route:${nextProviderId}`;
+    if (autoModeTarget.current === target) return;
+    autoModeTarget.current = target;
     void (async () => {
       try {
-        const updated = await traeCnApi.setMode("route", fallback);
+        const updated = await traeCnApi.setMode("route", nextProviderId);
         setState(updated);
         requestSync();
       } catch (error) {
@@ -273,14 +284,23 @@ export function TraeCnPage() {
   }, [state, providers, requestSync]);
 
   // 打开页面时补一次：Trae 里可能少写/多写了模型，未登录就先不动。
+  // 路由模式还没有落定的供应商时先等上面的校验/迁移，否则写进 Trae 的是一份没有出口的配置。
   useEffect(() => {
     if (bootSynced.current || loading || !state) return;
     if (!state.auth?.signedIn) return;
+    if (providers.length > 0 && mode === "route" && !activeProviderId) return;
     const appliedCount = state.applied?.length ?? 0;
     if (providers.length === 0 && appliedCount === 0) return;
     bootSynced.current = true;
     void runApply(true);
-  }, [loading, state, providers.length, runApply]);
+  }, [
+    loading,
+    state,
+    providers.length,
+    mode,
+    activeProviderId,
+    runApply,
+  ]);
 
   const changeMode = async (next: TraeCnMode) => {
     if (!state || next === state.mode) return;
@@ -411,23 +431,7 @@ export function TraeCnPage() {
         }
       />
 
-      <ModeTabs
-        modes={["route", "aggregate"] as const}
-        active={mode}
-        view={mode}
-        onView={(next) => void changeMode(next)}
-        labels={(value) => t(`traeCn.mode.${value}`)}
-        icons={{ aggregate: Layers }}
-        tones={{ aggregate: MODE_TONE.stack }}
-        help={{
-          title: t("traeCn.mode.label", { defaultValue: "连接模式" }),
-          lines: [
-            t("traeCn.mode.routeHint"),
-            t("traeCn.mode.aggregateHint"),
-          ],
-        }}
-        scope="trae-cn-mode"
-      />
+      <TraeModeTabs mode={mode} onChange={(next) => void changeMode(next)} />
 
       <div
         id="main-content"
@@ -754,6 +758,69 @@ export function TraeCnPage() {
         onConfirm={() => void handleClear()}
         pending={pending}
       />
+    </div>
+  );
+}
+
+/** Trae 自己的两段模式切换（route / aggregate）。上游 ModeTabs 绑定 AppMode，
+ *  Trae 的模式不属于 direct/route/stack 三态，所以这里用一份本地实现。 */
+function TraeModeTabs({
+  mode,
+  onChange,
+}: {
+  mode: TraeCnMode;
+  onChange: (mode: TraeCnMode) => void;
+}) {
+  const { t } = useTranslation();
+  const options: { value: TraeCnMode; label: string; icon: typeof Route }[] = [
+    { value: "route", label: t("traeCn.mode.route", { defaultValue: "路由" }), icon: Route },
+    {
+      value: "aggregate",
+      label: t("traeCn.mode.aggregate", { defaultValue: "聚合" }),
+      icon: Layers,
+    },
+  ];
+  return (
+    <div className="flex items-center gap-2 px-6 pt-3">
+      <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-subtle p-0.5">
+        {options.map((option) => {
+          const Icon = option.icon;
+          const active = mode === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => onChange(option.value)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors",
+                active
+                  ? "bg-bg text-fg-1 shadow-sm"
+                  : "text-fg-3 hover:text-fg-1",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+      <HelpTip
+        title={t("traeCn.mode.label", { defaultValue: "连接模式" })}
+        className="ms-1"
+      >
+        <span className="block">
+          {t("traeCn.mode.routeHint", {
+            defaultValue:
+              "Trae 的请求发到 CC Switch 本机代理，由它转发到选定的供应商并统计用量。",
+          })}
+        </span>
+        <span className="block">
+          {t("traeCn.mode.aggregateHint", {
+            defaultValue:
+              "所有供应商的模型一次全部出现在 Trae 里，显示为「模型(供应商)」；请求经本机代理转发并统计用量。",
+          })}
+        </span>
+      </HelpTip>
     </div>
   );
 }

@@ -11,7 +11,13 @@ import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 /** 浏览未生效的连接模式时，让用户明确启用所查看的模式。 */
-export function DshRelayNotice({ view }: { view: "direct" | "route" }) {
+export function DshRelayNotice({
+  view,
+  className,
+}: {
+  view: "direct" | "route";
+  className?: string;
+}) {
   const { t } = useTranslation();
   const { data: relay } = useDshRelayStatus();
   const setRelay = useSetDshRelay();
@@ -46,10 +52,11 @@ export function DshRelayNotice({ view }: { view: "direct" | "route" }) {
 
   return (
     <Notice
+      className={className}
       tone={enabling ? "route" : "direct"}
       title={t("mode.activate.viewing", {
         view: t(`mode.names.${view}`),
-        app: APP_DISPLAY_NAME["deepseek-harness"],
+        app: APP_DISPLAY_NAME["dsh"],
         active: t(`mode.names.${active}`),
       })}
       actions={

@@ -1,22 +1,17 @@
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
-import type { ComponentProps, PropsWithChildren } from "react";
-import { useForm } from "react-hook-form";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { FormProvider, useForm } from "react-hook-form";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { renderWithQueryClient as render } from "../utils/testQueryClient";
 import { CodexFormFields } from "@/components/providers/forms/CodexFormFields";
-import { Form } from "@/components/ui/form";
 import type { CodexCatalogModel } from "@/types";
+import type { ModelPreset, ModelPresetParams } from "@/lib/modelPresets";
 
 // 预设数据直接用固定值喂给表单：这里测的是「表单怎么把预设写进模型列表」，
 // 数据获取链路由设置页和 useModelPresets 自己的用例覆盖。
 const presetStore = vi.hoisted(() => ({
-  presets: [] as Array<Record<string, unknown>>,
-  generic: {} as Record<string, unknown>,
+  presets: [] as ModelPreset[],
+  generic: {} as ModelPresetParams,
 }));
 
 vi.mock("@/hooks/useModelPresets", () => ({
@@ -33,17 +28,16 @@ vi.mock("@/hooks/useModelPresets", () => ({
   }),
 }));
 
-// 提交模型名后表单会顺手补元数据（依赖 QueryClient）；预设相关的断言不需要它。
+// 提交模型名后表单会顺手补元数据（依赖 QueryClient / 网络）；预设相关的断言不需要它。
 vi.mock("@/hooks/useModelMetadataFill", () => ({
   useModelMetadataFill: () => () => {},
 }));
 
 type CodexFormFieldsProps = ComponentProps<typeof CodexFormFields>;
 
-const FormShell = ({ children }: PropsWithChildren) => {
+const FormShell = ({ children }: { children: React.ReactNode }) => {
   const form = useForm();
-
-  return <Form {...form}>{children}</Form>;
+  return <FormProvider {...form}>{children}</FormProvider>;
 };
 
 const APPLY_PRESET = "modelPresets.prompt.applyPreset";
@@ -116,9 +110,8 @@ function commitModel(value: string) {
   fireEvent.keyDown(modelInput(), { key: "Enter" });
 }
 
-function lastCatalogRows(
-  onCatalogModelsChange: ReturnType<typeof vi.fn>,
-): CodexCatalogModel[] {
+/** 父组件最后一次收到的模型列表（rowId 已被表单剥掉）。 */
+function lastCatalogRows(onCatalogModelsChange: Mock): CodexCatalogModel[] {
   const calls = onCatalogModelsChange.mock.calls;
   expect(calls.length).toBeGreaterThan(0);
   return calls[calls.length - 1][0] as CodexCatalogModel[];

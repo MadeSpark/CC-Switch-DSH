@@ -31,6 +31,8 @@ export type UsageTrendTokenRowKey = keyof typeof USAGE_TREND_TOKEN_COLORS;
 export interface UsageTrendTokenRow {
   key: UsageTrendTokenRowKey;
   labelKey: string;
+  /** i18n 里没有这条文案时的兜底写法 */
+  label: string;
   value: number;
   color: string;
 }
@@ -38,11 +40,24 @@ export interface UsageTrendTokenRow {
 const TOKEN_ROW_DEFS: ReadonlyArray<{
   key: UsageTrendTokenRowKey;
   labelKey: string;
+  label: string;
 }> = [
-  { key: "cacheRead", labelKey: "usage.trend.tokenHit" },
-  { key: "input", labelKey: "usage.trend.tokenMiss" },
-  { key: "cacheCreation", labelKey: "usage.trend.tokenWrite" },
-  { key: "output", labelKey: "usage.trend.tokenOutput" },
+  {
+    key: "cacheRead",
+    labelKey: "usage.trend.tokenHit",
+    label: "输入（缓存命中）",
+  },
+  {
+    key: "input",
+    labelKey: "usage.trend.tokenMiss",
+    label: "输入（未命中缓存）",
+  },
+  {
+    key: "cacheCreation",
+    labelKey: "usage.trend.tokenWrite",
+    label: "缓存写入",
+  },
+  { key: "output", labelKey: "usage.trend.tokenOutput", label: "输出" },
 ];
 
 /**
@@ -65,6 +80,7 @@ export function buildUsageTrendTokenRows(
   ).map((def) => ({
     key: def.key,
     labelKey: def.labelKey,
+    label: def.label,
     value: values[def.key],
     color: USAGE_TREND_TOKEN_COLORS[def.key],
   }));
@@ -191,13 +207,17 @@ export function UsageTrendTooltip({
             className="h-2 w-2 shrink-0 rounded-[2px]"
             style={{ background: row.color }}
           />
-          <span className="text-fg-2">{t(row.labelKey)}</span>
+          <span className="text-fg-2">
+            {t(row.labelKey, { defaultValue: row.label })}
+          </span>
           <span className="ms-auto ps-3">{fmtInt(row.value, locale)}</span>
         </div>
       ))}
       {modelRows && (
         <div className="mt-1.5 border-t border-border pt-1.5">
-          <p className="mb-1 text-fg-3">{t("usage.trend.modelSection")}</p>
+          <p className="mb-1 text-fg-3">
+            {t("usage.trend.modelSection", { defaultValue: "模型" })}
+          </p>
           {modelRows.map((row, index) => (
             <div
               key={row.model ?? `more-${index}`}
@@ -210,7 +230,10 @@ export function UsageTrendTooltip({
               />
               <span className="text-fg-2">
                 {row.model ??
-                  t("usage.trend.moreModels", { count: row.count ?? 0 })}
+                  t("usage.trend.moreModels", {
+                    count: row.count ?? 0,
+                    defaultValue: `其他 ${row.count ?? 0} 个模型`,
+                  })}
               </span>
               <span className="ms-auto ps-3">
                 {fmtInt(row.totalTokens, locale)}

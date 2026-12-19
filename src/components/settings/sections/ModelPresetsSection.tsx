@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { V7ConfirmDialog, V7Dialog } from "@/components/mcp/formBits";
-import { ImportDshModelPresetDialog } from "@/components/model-presets/ImportDshModelPresetDialog";
 import {
   SettingsBlock,
   SettingsCard,
@@ -20,6 +19,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ImportModelPresetDialog } from "@/components/model-presets/ImportModelPresetDialog";
+import { ModelPresetsTransferActions } from "@/components/model-presets/ModelPresetsTransferActions";
 import { useModelPresets } from "@/hooks/useModelPresets";
 import {
   CUSTOM_REASONING_EFFORT,
@@ -293,13 +294,13 @@ function ParamFields({
  */
 export function ModelPresetsSection() {
   const { t } = useTranslation();
-  const { presets, generic, save, isSaving, isLoading, isError, refetch } =
+  const { presets, generic, save, isSaving, isError, refetch } =
     useModelPresets();
 
   const [editor, setEditor] = useState<PresetDraft | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ModelPreset | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
   const [genericDraft, setGenericDraft] = useState<ParamFieldsDraft>(() =>
     paramFieldsFromParams(generic),
   );
@@ -416,18 +417,6 @@ export function ModelPresetsSection() {
     await persist(presets, parsed.params, t("modelPresets.saved"));
   }, [genericDraft, persist, presets, t]);
 
-  const handleImportPresets = useCallback(
-    async (imported: ModelPreset[]): Promise<boolean> => {
-      if (isLoading || isError || imported.length === 0) return false;
-      return persist(
-        [...presets, ...imported],
-        generic,
-        t("modelPresets.saved"),
-      );
-    },
-    [generic, isLoading, isError, persist, presets, t],
-  );
-
   const handleToggleGenericPrompt = useCallback((enabled: boolean) => {
     setGenericPromptEnabled(enabled);
     writeGenericPromptEnabled(enabled);
@@ -447,11 +436,11 @@ export function ModelPresetsSection() {
               type="button"
               variant="neutral"
               size="compact"
-              disabled={isSaving || isLoading || isError}
+              disabled={isSaving || isError}
               onClick={() => setImportOpen(true)}
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("modelPresets.import.open", {
+              {t("modelPresets.importButton", {
                 defaultValue: "从已配置供应商导入",
               })}
             </Button>
@@ -468,6 +457,17 @@ export function ModelPresetsSection() {
           </>
         }
       >
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-surface px-4 py-3">
+          <span className="text-body text-fg-2">
+            {t("modelPresets.transferHint", {
+              defaultValue:
+                "将预设与通用参数模板导出为 JSON 文件，或从文件导入。导入预设不会改动供应商等其他配置。",
+            })}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <ModelPresetsTransferActions disabled={isSaving || isError} />
+          </div>
+        </div>
         {isError && (
           <div
             className="flex items-center gap-3 text-caption text-danger-text"
@@ -778,12 +778,23 @@ export function ModelPresetsSection() {
         </V7Dialog>
       )}
 
-      <ImportDshModelPresetDialog
+      <ImportModelPresetDialog
         open={importOpen}
-        presets={presets}
-        isSaving={isSaving}
-        onClose={() => setImportOpen(false)}
-        onSave={handleImportPresets}
+        existing={presets}
+        onCancel={() => setImportOpen(false)}
+        onImport={(imported) => {
+          if (imported.length === 0) {
+            setImportOpen(false);
+            return;
+          }
+          void persist(
+            [...presets, ...imported],
+            generic,
+            t("modelPresets.saved"),
+          ).then((saved) => {
+            if (saved) setImportOpen(false);
+          });
+        }}
       />
 
       <V7ConfirmDialog

@@ -254,9 +254,10 @@ pub async fn handle_custom_app_chat_completions(
         Ok(route) => route,
         Err(response) => return response,
     };
+    // 自定义供应商挂在 providers 表的 "custom:<app_id>" 行下，不能用 AppType 枚举查。
     let provider = match state
         .db
-        .get_provider_by_id(&route.model.provider_id, &route.model.app_type)
+        .get_custom_app_provider_by_id(&route.model.app_type, &route.model.provider_id)
     {
         Ok(Some(provider)) => provider,
         Ok(None) => {
@@ -370,17 +371,16 @@ pub async fn handle_custom_app_chat_completions(
         }
     }
 
-    // 自定义供应商固定走 OpenAI Chat，仅借用 OpenCode 的代理超时配置；
-    // usage app_type 仍由 for_custom_app 用自定义应用 id 覆盖。
-    let mut ctx = match RequestContext::for_custom_app(
+    // 自定义供应商固定走 OpenAI Chat，仅借用 OpenCode 的代理超时配置（AppType 是封闭枚举，
+    // 自定义应用没有自己的变体）。provider 已按模型路由精确选定，所以走 for_external_provider：
+    // 不读路由状态、不进故障转移队列；usage 的 app_type 用 app_type_str（"custom"）记账。
+    let mut ctx = match RequestContext::for_external_provider(
         &state,
         &body,
         &headers,
         AppType::OpenCode,
         provider,
         requested_model.clone(),
-        route.upstream_model.clone(),
-        app.id.clone(),
         CUSTOM_TAG,
         "custom",
     )
@@ -400,7 +400,7 @@ pub async fn handle_custom_app_chat_completions(
     };
     ctx.outbound_model = Some(route.upstream_model.clone());
 
-    let timeout_secs = state.config.read().await.non_streaming_timeout.max(1);
+    let timeout_secs = u64::from(ctx.app_config.non_streaming_timeout).max(1);
     let proxy_url = super::http_client::get_current_proxy_url();
     let started = Instant::now();
     let upstream = match send_request(
@@ -592,7 +592,7 @@ mod tests {
             }),
             None,
         );
-        db.save_provider("opencode", &fixed)
+        db.save_provider(&AppType::OpenCode, &fixed)
             .expect("save fixed provider");
 
         let other_app = db
@@ -745,7 +745,9 @@ mod tests {
             }
         }
         let (app_type, provider_id, model, request_model) = usage.expect("custom usage row");
-        assert_eq!(app_type, app.id);
+        // 自定义应用没有 AppType 变体，usage 统一记在 app_type = "custom" 下；
+        // provider_id 仍然是精确选中的那一家。
+        assert_eq!(app_type, "custom");
         assert_eq!(provider_id, "mock-provider");
         assert_eq!(model, "gpt-test");
         assert_eq!(request_model, "gpt-test-mock-provider");

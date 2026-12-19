@@ -22,6 +22,30 @@ import { defaultSelection } from "./selectionLogic";
 /** 选择性导出 / 导入面板的状态机与副作用。 */
 export type PanelMode = "export" | "import";
 
+/**
+ * 导出/导入范围：
+ * - all：完整的按类别选择性迁移（供应商、自定义应用、模型定价、模型预设、通用模板）
+ * - modelPresets：复用同一套文件格式与安全导入流程，只展示并迁移模型预设和通用参数模板
+ */
+export type SelectiveConfigScope = "all" | "modelPresets";
+
+export interface UseSelectiveConfigOptions {
+  scope?: SelectiveConfigScope;
+}
+
+function scopeCatalog(
+  catalog: SelectiveCatalog,
+  scope: SelectiveConfigScope,
+): SelectiveCatalog {
+  if (scope === "all") return catalog;
+  return {
+    ...catalog,
+    providers: [],
+    customApps: [],
+    modelPricing: [],
+  };
+}
+
 export interface ImportFileMeta {
   filePath: string;
   fileName: string;
@@ -29,9 +53,13 @@ export interface ImportFileMeta {
   exportedAt?: string | null;
 }
 
-export function useSelectiveConfig(onClose: () => void) {
+export function useSelectiveConfig(
+  onClose: () => void,
+  options: UseSelectiveConfigOptions = {},
+) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const scope = options.scope ?? "all";
 
   const [mode, setMode] = useState<PanelMode>("export");
   const [catalog, setCatalog] = useState<SelectiveCatalog | null>(null);
@@ -49,7 +77,10 @@ export function useSelectiveConfig(onClose: () => void) {
     setImportFile(null);
     setBusy(true);
     try {
-      const nextCatalog = await getSelectiveExportCatalog();
+      const nextCatalog = scopeCatalog(
+        await getSelectiveExportCatalog(),
+        scope,
+      );
       setCatalog(nextCatalog);
       setSelection(defaultSelection(nextCatalog));
     } catch (error) {
@@ -58,7 +89,7 @@ export function useSelectiveConfig(onClose: () => void) {
     } finally {
       setBusy(false);
     }
-  }, [t]);
+  }, [scope, t]);
 
   /** 打开导入面板：选文件 → 只读解析 → 预览目录，默认全选 + 新增模式 */
   const openImport = useCallback(async () => {
@@ -78,8 +109,9 @@ export function useSelectiveConfig(onClose: () => void) {
         appVersion: preview.appVersion ?? null,
         exportedAt: preview.exportedAt ?? null,
       });
-      setCatalog(preview.catalog);
-      setSelection(defaultSelection(preview.catalog));
+      const scopedCatalog = scopeCatalog(preview.catalog, scope);
+      setCatalog(scopedCatalog);
+      setSelection(defaultSelection(scopedCatalog));
       setImportMode("append");
     } catch (error) {
       console.error("read_selective_import_file failed:", error);
@@ -88,23 +120,31 @@ export function useSelectiveConfig(onClose: () => void) {
     } finally {
       setBusy(false);
     }
-  }, [t, onClose]);
+  }, [scope, t, onClose]);
 
   /** 导出：保存对话框 → 导出命令 → toast + 关面板 */
   const doExport = useCallback(
     async (currentSelection: SelectiveSelection) => {
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
-      const defaultName = `cc-switch-config-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+      const prefix =
+        scope === "modelPresets"
+          ? "cc-switch-model-presets"
+          : "cc-switch-config";
+      const defaultName = `${prefix}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
       const filePath = await saveJsonFileDialog(defaultName);
       if (!filePath) return;
       setBusy(true);
       try {
         const result = await exportSelectiveConfig(filePath, currentSelection);
         toast.success(
-          t("settings.selectiveConfig.exportSuccess", {
-            count: result.total,
-          }),
+          scope === "modelPresets"
+            ? t("modelPresets.exportFileSuccess", {
+                defaultValue: "模型预设已导出",
+              })
+            : t("settings.selectiveConfig.exportSuccess", {
+                count: result.total,
+              }),
         );
         onClose();
       } catch (error) {
@@ -114,7 +154,7 @@ export function useSelectiveConfig(onClose: () => void) {
         setBusy(false);
       }
     },
-    [t, onClose],
+    [scope, t, onClose],
   );
 
   /** 导入：执行导入命令 → 存摘要 → invalidate 全部相关缓存 */

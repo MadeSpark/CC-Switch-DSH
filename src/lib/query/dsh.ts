@@ -4,32 +4,24 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { dshApi, dshRelaySelfCheck, type DshRelayStatus } from "@/lib/api/dsh";
+import {
+  dshRelaySelfCheck,
+  dshRelaySetRelay,
+  dshRelayStatus,
+  dshSetRestoreOnExit,
+  type DshRelayStatus,
+} from "@/lib/api/dsh";
 import { proxyKeys } from "./proxy";
 
 export const dshKeys = {
   all: ["dsh"] as const,
-  currentState: ["dsh", "currentState"] as const,
   relayStatus: ["dsh", "relayStatus"] as const,
   relaySelfCheck: ["dsh", "relaySelfCheck"] as const,
 };
 
 export const invalidateDshProviderCaches = async (queryClient: QueryClient) => {
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: dshKeys.currentState }),
-    queryClient.invalidateQueries({
-      queryKey: ["providers", "deepseek-harness"],
-    }),
-  ]);
+  await queryClient.invalidateQueries({ queryKey: ["providers", "dsh"] });
 };
-
-export function useDshCurrentState(enabled = true) {
-  return useQuery({
-    queryKey: dshKeys.currentState,
-    queryFn: () => dshApi.getCurrentState(),
-    enabled,
-  });
-}
 
 /**
  * DSH 中转状态。命令未就绪（后端还没实现）或读取失败时保持静默：
@@ -39,7 +31,7 @@ export function useDshCurrentState(enabled = true) {
 export function useDshRelayStatus(enabled = true) {
   return useQuery({
     queryKey: dshKeys.relayStatus,
-    queryFn: () => dshApi.getRelayStatus(),
+    queryFn: () => dshRelayStatus(),
     enabled,
     retry: false,
     refetchOnWindowFocus: false,
@@ -103,7 +95,7 @@ export const relayedCount = (status: DshRelayStatus): number =>
 export function useSetDshRelay() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (enabled: boolean) => dshApi.setRelay(enabled),
+    mutationFn: (enabled: boolean) => dshRelaySetRelay(enabled),
     onSuccess: (status) => applyRelayStatus(queryClient, status),
   });
 }
@@ -112,7 +104,7 @@ export function useSetDshRelay() {
 export function useSetDshRestoreOnExit() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (enabled: boolean) => dshApi.setRestoreOnExit(enabled),
+    mutationFn: (enabled: boolean) => dshSetRestoreOnExit(enabled),
     onSuccess: (status) => applyRelayStatus(queryClient, status),
   });
 }

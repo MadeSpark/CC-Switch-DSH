@@ -101,6 +101,7 @@ pub fn sync(id: &str, spec: Option<&Value>) -> Result<(), AppError> {
 }
 
 /// 磁盘先行、数据库后提交：任一步失败都回滚磁盘，避免两边不一致。
+#[allow(dead_code)]
 pub(crate) fn sync_and_commit<T>(
     id: &str,
     spec: Option<&Value>,

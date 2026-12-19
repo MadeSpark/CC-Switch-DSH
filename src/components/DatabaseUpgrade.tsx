@@ -58,7 +58,7 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
         </div>
 
         {/* 错误详情 / 数据库路径 */}
-        <div className="space-y-1 rounded-lg border border-border/50 bg-subtle p-3 text-xs text-fg-2">
+        <div className="selectable space-y-1 rounded-lg border border-border/50 bg-subtle p-3 text-xs text-fg-2">
           {payload.error && (
             <p className="break-words font-mono">{payload.error}</p>
           )}
@@ -72,7 +72,9 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
         <div className="flex flex-wrap items-center gap-2">
           <Button
             className="gap-2 bg-warning text-white hover:bg-warning"
-            onClick={() => void invoke("open_external", { url: RELEASES_URL })}
+            onClick={() =>
+              void invoke("open_external", { url: RELEASES_URL })
+            }
           >
             <ExternalLink className="h-4 w-4" />
             {t("dbUpgrade.openReleases", "打开发布页")}
@@ -99,5 +101,3 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     </div>
   );
 }
-
-export default DatabaseUpgrade;

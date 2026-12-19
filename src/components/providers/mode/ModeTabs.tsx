@@ -1,12 +1,6 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Layers,
-  Plug,
-  Route,
-  Settings2,
-  Shuffle,
-  type LucideIcon,
-} from "lucide-react";
+import { Layers, Plug, Route, Settings2, Shuffle } from "lucide-react";
 import type { AppMode } from "@/types/proxy";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -18,21 +12,13 @@ import {
 } from "@/components/ui/sliding-indicator";
 import { cn } from "@/lib/utils";
 
-const MODE_ICON: Record<string, LucideIcon> = {
-  direct: Plug,
-  route: Route,
-  stack: Layers,
-};
+const MODE_ICON = { direct: Plug, route: Route, stack: Layers } as const;
 
-export interface ModeTone {
-  soft: string;
-  text: string;
-  dot: string;
-  border: string;
-}
-
-/** 模式色只用在 tab、侧栏标签、当前卡片和激活条的 CTA 上（B4.7）。 */
-export const MODE_TONE: Record<AppMode, ModeTone> = {
+/** 模式色用于页头状态、tab、侧栏标签、当前卡片和激活条的 CTA。 */
+export const MODE_TONE: Record<
+  AppMode,
+  { soft: string; text: string; dot: string; border: string }
+> = {
   direct: {
     soft: "bg-direct-soft",
     text: "text-direct-text",
@@ -53,20 +39,11 @@ export const MODE_TONE: Record<AppMode, ModeTone> = {
   },
 };
 
-interface ModeTabsProps<M extends string = AppMode> {
-  modes: readonly M[];
-  active: M;
-  view: M;
-  onView: (mode: M) => void;
-  /** 模式文案；默认取 `mode.names.*`。 */
-  labels?: (mode: M) => string;
-  /** 额外/覆盖的模式图标与配色（例如 Trae 的聚合）。 */
-  icons?: Partial<Record<M, LucideIcon>>;
-  tones?: Partial<Record<M, ModeTone>>;
-  /** 状态行：「前导 + 值」，空间不够先截前导；值仅在独自超出整栏时才截断 */
-  status?: { lead: string; value: string };
-  help?: { title: string; lines: string[] };
-  scope?: string;
+interface ModeTabsProps {
+  modes: AppMode[];
+  active: AppMode;
+  view: AppMode;
+  onView: (mode: AppMode) => void;
   failover?: {
     enabled: boolean;
     disabled?: boolean;
@@ -77,6 +54,10 @@ interface ModeTabsProps<M extends string = AppMode> {
   onOpenStackSettings?: () => void;
   /** 供应商搜索框挂在状态行右侧（由列表通过 portal 渲染进来） */
   searchSlotRef?: (node: HTMLDivElement | null) => void;
+  /** 覆盖「?」说明的标题；未传时用 `mode.help.title`。 */
+  helpTitle?: string;
+  /** 覆盖「?」说明的正文；未传时按 `modes` 列出 `mode.help.*`。 */
+  helpContent?: ReactNode;
 }
 
 /**
@@ -84,22 +65,18 @@ interface ModeTabsProps<M extends string = AppMode> {
  * 不铺底（否则彩色那格比正在看的更抢眼）。组右边的「?」说明三种模式的区别。
  * 模式 tab 保留文字、不挂提示；右侧的故障转移、路由设置是纯图标 + HoverTip。
  */
-export function ModeTabs<M extends string = AppMode>({
+export function ModeTabs({
   modes,
   active,
   view,
   onView,
-  labels,
-  icons,
-  tones,
-  status,
-  help,
-  scope,
   failover,
   onOpenRouteSettings,
   onOpenStackSettings,
   searchSlotRef,
-}: ModeTabsProps<M>) {
+  helpTitle,
+  helpContent,
+}: ModeTabsProps) {
   const { t } = useTranslation();
   const indicator = useSlidingIndicator<HTMLDivElement>(
     '[aria-pressed="true"]',
@@ -107,14 +84,12 @@ export function ModeTabs<M extends string = AppMode>({
   );
 
   return (
-    <div
-      data-scope={scope}
-      className="flex min-h-12 shrink-0 items-center gap-4 px-6 pt-3"
-    >
+    <div className="flex min-h-12 shrink-0 items-center gap-4 px-6 pt-3">
       <div
         ref={indicator.ref}
         role="group"
         aria-label={t("mode.tabsLabel")}
+        data-tour="mode-tabs"
         className="relative inline-flex h-9 shrink-0 items-center gap-0.5 rounded-[10px] bg-subtle p-[3px]"
       >
         <SegmentThumb
@@ -123,21 +98,19 @@ export function ModeTabs<M extends string = AppMode>({
           className="rounded-[7px]"
         />
         {modes.map((mode) => {
-          const Icon = icons?.[mode] ?? MODE_ICON[mode] ?? Plug;
-          const tone = tones?.[mode] ?? MODE_TONE[mode as AppMode];
+          const Icon = MODE_ICON[mode];
           const isActive = mode === active;
           const selected = mode === view;
           return (
             <button
               key={mode}
-              data-mode={mode}
               type="button"
               aria-pressed={selected}
               onClick={() => onView(mode)}
               className={cn(
                 "relative inline-flex h-[30px] min-w-[96px] items-center justify-center gap-1.5 rounded-[7px] px-4 text-body transition-colors duration-150",
                 isActive
-                  ? tone.text
+                  ? MODE_TONE[mode].text
                   : selected
                     ? "text-fg-1"
                     : "text-fg-2 hover:text-fg-1",
@@ -149,41 +122,31 @@ export function ModeTabs<M extends string = AppMode>({
                 strokeWidth={2}
                 aria-hidden="true"
               />
-              {labels ? labels(mode) : t(`mode.names.${mode}`)}
+              {t(`mode.names.${mode}`)}
               {isActive && (
                 <span
                   aria-label={t("mode.active")}
                   role="img"
-                  className={cn("h-1.5 w-1.5 rounded-full", tone.dot)}
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    MODE_TONE[mode].dot,
+                  )}
                 />
               )}
             </button>
           );
         })}
       </div>
-      <HelpTip title={help?.title ?? t("mode.help.title")} className="-ms-2">
-        {help
-          ? help.lines.map((line, index) => (
-              <span key={index} className="block">
-                {line}
-              </span>
-            ))
-          : modes.map((mode) => (
-              <span key={mode} className="block">
-                {t(`mode.help.${mode}`)}
-              </span>
-            ))}
+      <HelpTip title={helpTitle ?? t("mode.help.title")} className="-ms-2">
+        {helpContent ??
+          modes.map((mode) => (
+            <span key={mode} className="block">
+              {t(`mode.help.${mode}`)}
+            </span>
+          ))}
       </HelpTip>
 
-      {status && (status.lead || status.value) && (
-        <div className="flex min-w-0 flex-1 items-center gap-1 text-caption text-fg-2">
-          {status.lead && <span className="truncate">{status.lead}</span>}
-          <span className="max-w-full shrink-0 truncate" title={status.value}>
-            {status.value}
-          </span>
-        </div>
-      )}
-      {!status && <div className="flex-1" />}
+      <div className="flex-1" />
       {searchSlotRef && (
         <div
           ref={searchSlotRef}

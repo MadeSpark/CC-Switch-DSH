@@ -1,15 +1,21 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import {
+  cloneElement,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useRequestLogs } from "@/lib/query/usage";
 import { TablePagination } from "./TablePagination";
 import { HelpTip } from "@/components/ui/help-tip";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { ProviderIconBox } from "@/components/ProviderIconBox";
 import type { AppId } from "@/lib/api";
 import {
-  CACHE_INCLUSIVE_APP_TYPES,
-  getFreshInputTokens,
   isUnpricedUsage,
+  omitsCacheWrites,
   type LogFilters,
   type RequestLog,
   type UsageRangeSelection,
@@ -24,16 +30,22 @@ import {
   isSessionLogRequest,
   parseFiniteNumber,
 } from "./format";
-import { usageTable } from "./usageTable";
+import {
+  stickyCol,
+  usageTable,
+  useElementWidth,
+  useScrolledFromStart,
+} from "./usageTable";
 import { getUsageProviderLabel, usageProviderTitle } from "./providerLabel";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useTokenFormat } from "@/hooks/useTokenFormat";
 import {
   REQUEST_LOG_COLUMN_LABEL_KEYS,
+  requestLogGroupBreaks,
+  requestLogPinnedStart,
   resolveRequestLogColumns,
   type RequestLogColumnId,
 } from "./requestLogColumns";
-import { useAppNameResolver } from "./useAppNameResolver";
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -49,6 +61,10 @@ interface RequestLogTableProps {
   onOpenDetail?: (requestId: string) => void;
   /** 要显示的列（按表格顺序）；不传按默认列 */
   columns?: RequestLogColumnId[];
+  /** 每页几条（页面记住用户的选择）；不传按 20 */
+  pageSize?: number;
+  pageSizeOptions?: readonly number[];
+  onPageSizeChange?: (size: number) => void;
 }
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
@@ -81,13 +97,28 @@ export function formatLogFullTime(createdAt: number): string {
   )}`;
 }
 
+/** 历史日志里的 `deepseek-harness` / `deepseek_harness` 归一化到当前 AppId `dsh`。 */
+function normalizeLogAppType(appType: string): string {
+  return appType === "deepseek-harness" || appType === "deepseek_harness"
+    ? "dsh"
+    : appType;
+}
+
 export function isKnownAppId(appType: string): appType is AppId {
-  return appType in APP_DISPLAY_NAME;
+  return normalizeLogAppType(appType) in APP_DISPLAY_NAME;
+}
+
+/** 日志里的 app_type 对应的图标 id；未知应用或已删除的自定义应用返回 null。 */
+export function appGlyphId(appType: string): AppId | null {
+  const normalized = normalizeLogAppType(appType);
+  return normalized in APP_DISPLAY_NAME ? (normalized as AppId) : null;
 }
 
 export function appDisplayName(appType: string): string {
-  if (appType === "dsh") return APP_DISPLAY_NAME["deepseek-harness"];
-  return isKnownAppId(appType) ? APP_DISPLAY_NAME[appType] : appType;
+  const normalized = normalizeLogAppType(appType);
+  return normalized in APP_DISPLAY_NAME
+    ? APP_DISPLAY_NAME[normalized as AppId]
+    : appType;
 }
 
 /**
@@ -104,25 +135,24 @@ const APP_SHORT_NAME: Record<AppId, string> = {
   openclaw: "OpenClaw",
   hermes: "Hermes",
   pi: "Pi",
-  "deepseek-harness": "DSH",
-  "trae-cn": "Trae",
   mcode: "MiniMax",
+  kimi: "Kimi",
+  dsh: "DSH",
+  qoder: "Qoder CLI",
+  agy: "Antigravity",
+  omp: "omp",
+  copilot: "Copilot",
+  workbuddy: "WorkBuddy",
+  codebuddy: "CodeBuddy",
+  zcode: "ZCode",
+  "trae-cn": "Trae CN",
 };
 
 export function appShortName(appType: string): string {
-  if (appType === "dsh") return "DSH";
-  return isKnownAppId(appType) ? APP_SHORT_NAME[appType] : appType;
-}
-
-/**
- * 日志里的 app_type 对应的图标 id。
- * DeepSeek Harness 的会话日志记作 `dsh`（见 `session_usage_dsh.rs`），
- * 而品牌图标注册在 `deepseek-harness` 下：不折回去这一列就只剩文字。
- * 未知类型（含自定义应用 id）返回 null，由调用方决定是否用自定义图标。
- */
-export function appGlyphId(appType: string): AppId | null {
-  if (appType === "dsh") return "deepseek-harness";
-  return isKnownAppId(appType) ? appType : null;
+  const normalized = normalizeLogAppType(appType);
+  return normalized in APP_DISPLAY_NAME
+    ? APP_SHORT_NAME[normalized as AppId]
+    : appType;
 }
 
 const isSuccessStatus = (code: number) => code >= 200 && code < 300;
@@ -137,7 +167,7 @@ export function getRequestCacheHitRate(
   log: RequestLog,
 ): { rate: number; cacheable: number } | null {
   const cacheable =
-    getFreshInputTokens(log) + log.cacheCreationTokens + log.cacheReadTokens;
+    log.freshInputTokens + log.cacheCreationTokens + log.cacheReadTokens;
   if (cacheable <= 0) return null;
   return { rate: log.cacheReadTokens / cacheable, cacheable };
 }
@@ -180,17 +210,14 @@ export function RequestLogTable({
   refreshIntervalMs,
   onOpenDetail,
   columns = DEFAULT_COLUMNS,
+  pageSize = 20,
+  pageSizeOptions,
+  onPageSizeChange,
 }: RequestLogTableProps) {
   const { t, i18n } = useTranslation();
   const { money, usdHint } = useMoneyFormat();
   const { tokens } = useTokenFormat();
-  const {
-    displayName: resolveAppName,
-    shortName: resolveAppShortName,
-    customApp: resolveCustomApp,
-  } = useAppNameResolver();
   const [page, setPage] = useState(0);
-  const pageSize = 20;
 
   const effectiveFilters: LogFilters = {
     appType:
@@ -202,7 +229,11 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isPlaceholderData,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -212,9 +243,102 @@ export function RequestLogTable({
     },
   });
 
+  // 固定列：左边有没有内容滚进固定列底下、第一列多宽（第二个贴左的列要让出这段）
+  const [scrollRef, scrolled] = useScrolledFromStart<HTMLDivElement>();
+  const [firstHeadRef, firstWidth] = useElementWidth<HTMLTableCellElement>();
+
   const logs = result?.data ?? [];
   const total = result?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  // 停在后面的页时总数变少了（「今天」跨日、重建 Codex 用量）：收回到最后一页。
+  // 只剩一页时翻页条不画，不收回就只剩一张空表、也翻不回去
+  const pageOutOfRange = !!result && !isPlaceholderData && page >= totalPages;
+  useEffect(() => {
+    if (pageOutOfRange) setPage(totalPages - 1);
+  }, [pageOutOfRange, totalPages]);
+
+  // 刷新带来新请求时：旧行从原位置滑到新位置，新行淡入并留一段渐隐的底色，
+  // 看着的那行往哪走了一眼就能跟上。只在第一页、筛选没变时做；减少动态效果时只留底色
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const shownRef = useRef<{ view: string; ids: string[] } | null>(null);
+  // 翻页、换每页条数、换筛选都算换了一屏：多出来的行不是「新来的」，不播进场动画
+  const view = JSON.stringify([
+    page,
+    pageSize,
+    dashboardAppType,
+    providerName,
+    model,
+    statusCode,
+    range.preset,
+    range.customStartDate,
+    range.customEndDate,
+  ]);
+  useLayoutEffect(() => {
+    // 换筛选时先显示的是上一份数据，不算「新来的」
+    if (!result || isPlaceholderData) return;
+    const ids = result.data.map((log) => log.requestId);
+    const shown = shownRef.current;
+    shownRef.current = { view, ids };
+    const tbody = tbodyRef.current;
+    if (
+      page !== 0 ||
+      shown?.view !== view ||
+      !tbody ||
+      typeof tbody.animate !== "function"
+    ) {
+      return;
+    }
+    const before = new Map(shown.ids.map((id, index) => [id, index]));
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    const highlight = getComputedStyle(tbody)
+      .getPropertyValue("--action-soft")
+      .trim();
+    ids.forEach((id, index) => {
+      const row = tbody.rows[index];
+      const from = before.get(id);
+      if (!row) return;
+      if (from === undefined) {
+        // 底色画在每个单元格上（盖得住固定列自己的底色）；
+        // 叠在格子原有的阴影上（贴左列滚动后的分隔线），动画期间不把它冲掉
+        for (const cell of Array.from(row.cells)) {
+          const own = getComputedStyle(cell).boxShadow;
+          const keep = own && own !== "none" ? `, ${own}` : "";
+          cell.animate(
+            [
+              { boxShadow: `inset 0 0 0 100vmax ${highlight}${keep}` },
+              { boxShadow: `inset 0 0 0 100vmax transparent${keep}` },
+            ],
+            {
+              duration: 1200,
+              delay: 300,
+              easing: "ease-in",
+              fill: "backwards",
+            },
+          );
+        }
+        if (!reduceMotion) {
+          row.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: 240,
+            delay: 160,
+            easing: "ease-out",
+            fill: "backwards",
+          });
+        }
+      } else if (from !== index && !reduceMotion) {
+        // 行等高，按自身高度的倍数位移
+        row.animate(
+          [
+            { transform: `translateY(${(from - index) * 100}%)` },
+            { transform: "none" },
+          ],
+          { duration: 320, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        );
+      }
+    });
+  }, [result, isPlaceholderData, view, page]);
 
   useEffect(() => {
     setPage(0);
@@ -269,7 +393,7 @@ export function RequestLogTable({
 
   const renderRow = (log: RequestLog) => {
     const unpriced = isUnpricedUsage(log);
-    const freshInput = getFreshInputTokens(log);
+    const freshInput = log.freshInputTokens;
     const isCacheInclusive = log.inputTokens !== freshInput;
     const time = formatLogTime(log.createdAt, now);
     const fullTime = formatLogFullTime(log.createdAt);
@@ -310,12 +434,15 @@ export function RequestLogTable({
         ? `${log.requestModel} → ${log.model}`
         : log.model;
     const hasCache = log.cacheReadTokens > 0;
-    // OpenAI 协议不单报缓存写入，这几个应用的 0 是「不知道」，不是「没写」
-    const cacheWriteUnknown = CACHE_INCLUSIVE_APP_TYPES.has(log.appType);
+    // Gemini 和 Grok Build 不单报缓存写入，它们的 0 是「不知道」，不是「没写」
+    const cacheWriteUnknown = omitsCacheWrites(log.appType);
     const hitRate = getRequestCacheHitRate(log);
     const success = isSuccessStatus(log.statusCode);
 
-    const cells: Record<RequestLogColumnId, ReactNode> = {
+    const cells: Record<
+      RequestLogColumnId,
+      ReactElement<{ className?: string; style?: CSSProperties }>
+    > = {
       // 时间、应用两列收紧到内容宽度（w-px），多出来的宽度留给后面的数值列
       time: (
         <td className={cn(usageTable.td, "w-px")}>
@@ -343,25 +470,15 @@ export function RequestLogTable({
           )}
         </td>
       ),
-      app: (() => {
-        const customApp = resolveCustomApp(log.appType);
-        const displayName = resolveAppName(log.appType);
-        const glyphApp = appGlyphId(log.appType);
-        return (
-          <td className={cn(usageTable.td, "w-px")}>
-            <span
-              className="flex max-w-[88px] items-center gap-1.5"
-              title={displayName}
-            >
-              {customApp ? (
-                <ProviderIconBox
-                  icon={customApp.icon}
-                  name={customApp.name}
-                  color={customApp.iconColor ?? undefined}
-                  className="h-4 w-4 rounded-[4px] border-0"
-                  iconClassName="!h-3.5 !w-3.5"
-                />
-              ) : (
+      app: (
+        <td className={cn(usageTable.td, "w-px")}>
+          <span
+            className="flex items-center gap-1.5"
+            title={appDisplayName(log.appType)}
+          >
+            {(() => {
+              const glyphApp = appGlyphId(log.appType);
+              return (
                 glyphApp && (
                   <AppGlyph
                     app={glyphApp}
@@ -369,33 +486,22 @@ export function RequestLogTable({
                     badgeClassName="bg-surface"
                   />
                 )
-              )}
-              <span className="truncate" aria-hidden="true">
-                {resolveAppShortName(log.appType)}
-              </span>
-              <span className="sr-only">{displayName}</span>
-            </span>
-          </td>
-        );
-      })(),
-      // 供应商、模型两列按比例取宽（max-w-0 让百分比宽度生效、内容截断）；
-      // 比例合计 32%：40% 时常见窗口下数值列就只剩内容宽度，左松右挤。模型名通常比供应商名长，
-      // 放不下的截断、悬停看全名
-      provider: (
-        <td className={cn(usageTable.td, "w-[14%] max-w-0")}>
-          <span
-            className="block truncate"
-            title={usageProviderTitle(providerLabel)}
-          >
-            {provider}
+              );
+            })()}
+            <span aria-hidden="true">{appShortName(log.appType)}</span>
+            <span className="sr-only">{appDisplayName(log.appType)}</span>
           </span>
         </td>
       ),
+      // 供应商、模型按内容取宽、不截断：放不下时整张表横向滚动，不把列挤到看不全
+      provider: (
+        <td className={usageTable.td}>
+          <span title={usageProviderTitle(providerLabel)}>{provider}</span>
+        </td>
+      ),
       model: (
-        <td className={cn(usageTable.td, usageTable.mono, "w-[18%] max-w-0")}>
-          <span className="block truncate" title={modelTitle}>
-            {log.model}
-          </span>
+        <td className={cn(usageTable.td, usageTable.mono)}>
+          <span title={modelTitle}>{log.model}</span>
         </td>
       ),
       freshInput: (
@@ -539,35 +645,78 @@ export function RequestLogTable({
         className={onOpenDetail ? usageTable.rowInteractive : usageTable.row}
         onClick={() => onOpenDetail?.(log.requestId)}
       >
-        {columns.map((id) => (
-          <Fragment key={id}>{cells[id]}</Fragment>
-        ))}
+        {columns.map((id) => {
+          const pin = pinFor(id, "body");
+          return cloneElement(cells[id], {
+            key: id,
+            className: cn(
+              cells[id].props.className,
+              usageTable.denseCell,
+              groupBreaks.has(id) && usageTable.denseGroupGap,
+              pin.className,
+            ),
+            style: pin.style,
+          });
+        })}
       </tr>
     );
   };
 
-  // 默认 10 列时 620px：最小窗口（900）展开侧栏表格区只有 644px，再宽最右的速度列就被挤进横向滚动；
-  // 多开一列加一份宽度，列再多就横向滚动，不把每列挤到看不清
-  const minWidth = 620 + Math.max(0, columns.length - 10) * 64;
+  const groupBreaks = requestLogGroupBreaks(columns);
+
+  // 横向滚动时：开头的时间 / 应用列贴左
+  const pinnedStart = requestLogPinnedStart(columns);
+  const pinFor = (
+    id: RequestLogColumnId,
+    part: "head" | "body",
+  ): { className?: string; style?: CSSProperties } => {
+    const index = pinnedStart.indexOf(id);
+    if (index >= 0) {
+      return {
+        className: cn(
+          stickyCol.start,
+          stickyCol[part],
+          index === pinnedStart.length - 1 && scrolled && stickyCol.startEdge,
+        ),
+        // ponytail: 只量了第一列，偏移只对最多两列固定成立（requestLogPinnedStart 取前两列）；
+        // 要固定第三列时改成量每个固定列、按累计宽度偏移
+        style: { insetInlineStart: index === 0 ? 0 : firstWidth },
+      };
+    }
+    return {};
+  };
 
   return (
     <div className="flex flex-col">
-      <div className={usageTable.scroller}>
+      <div ref={scrollRef} className={usageTable.scroller}>
+        {/* 表格按内容取宽（w-max），至少铺满面板；比面板宽时在外层横向滚动，每列都完整显示 */}
         <table
-          className={usageTable.table}
-          style={{ minWidth }}
+          className={cn(usageTable.table, "w-max min-w-full")}
           aria-label={t("usage.requestLogs")}
         >
           <thead>
             <tr className={usageTable.headRow}>
-              {columns.map((id) => (
-                <th key={id} className={usageTable.th}>
-                  {renderHeader(id)}
-                </th>
-              ))}
+              {columns.map((id, index) => {
+                const pin = pinFor(id, "head");
+                return (
+                  <th
+                    key={id}
+                    ref={index === 0 ? firstHeadRef : undefined}
+                    className={cn(
+                      usageTable.th,
+                      usageTable.denseCell,
+                      groupBreaks.has(id) && usageTable.denseGroupGap,
+                      pin.className,
+                    )}
+                    style={pin.style}
+                  >
+                    {renderHeader(id)}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={tbodyRef}>
             {logs.length === 0 ? (
               <tr>
                 <td colSpan={columns.length} className={usageTable.empty}>
@@ -586,6 +735,16 @@ export function RequestLogTable({
         totalPages={totalPages}
         total={total}
         onPageChange={setPage}
+        pageSize={pageSize}
+        pageSizeOptions={pageSizeOptions}
+        onPageSizeChange={
+          onPageSizeChange &&
+          ((next) => {
+            // 换条数后停在包含当前第一行的那一页
+            setPage(Math.floor((page * pageSize) / next));
+            onPageSizeChange(next);
+          })
+        }
       />
     </div>
   );

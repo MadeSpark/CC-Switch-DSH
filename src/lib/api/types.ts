@@ -9,6 +9,14 @@ export type AppId =
   | "openclaw"
   | "hermes"
   | "pi"
-  | "deepseek-harness"
-  | "trae-cn"
-  | "mcode";
+  | "kimi"
+  | "dsh"
+  | "mcode"
+  | "agy"
+  | "omp"
+  | "copilot"
+  | "workbuddy"
+  | "codebuddy"
+  | "zcode"
+  | "qoder"
+  | "trae-cn";

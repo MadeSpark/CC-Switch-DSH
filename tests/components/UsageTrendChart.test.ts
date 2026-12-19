@@ -1,15 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  attachUsageTrendModelValues,
   buildUsageTrendChartData,
-  buildUsageTrendModelSeries,
+  createUsageTrendTokenTickFormatter,
   formatUsageTrendTokenTickLabel,
   formatUsageTrendTickLabel,
+  hitRateAxisFloor,
 } from "@/components/usage/UsageTrendChart";
-import {
-  buildUsageTrendModelRows,
-  buildUsageTrendTokenRows,
-} from "@/components/usage/UsageTrendTooltip";
 
 const day = (isoDate: string) =>
   ({
@@ -79,6 +75,47 @@ describe("buildUsageTrendChartData (#6302)", () => {
   });
 });
 
+describe("hourly tick labels", () => {
+  const hour = (iso: string) => ({
+    date: iso,
+    totalInputTokens: 1,
+    totalOutputTokens: 1,
+    totalCacheCreationTokens: 0,
+    totalCacheReadTokens: 0,
+    totalCost: "0",
+  });
+
+  it("shows only the hour within one day, and the date where a new day starts", () => {
+    const at = (h: number, d = 22) => new Date(2026, 9, d, h).toISOString();
+    const sec = (date: Date) => Math.floor(date.getTime() / 1000);
+
+    const sameDay = buildUsageTrendChartData([hour(at(1)), hour(at(13))], {
+      isHourly: true,
+      dateLocale: "en-US",
+      startDate: sec(new Date(2026, 9, 22, 0)),
+      endDate: sec(new Date(2026, 9, 22, 23, 59)),
+    });
+    expect(sameDay.map((p) => p.label)).toEqual(["01:00", "13:00"]);
+    // 悬停提示仍然写全日期
+    expect(sameDay[0].tooltipLabel).toContain("10/22/2026");
+
+    const acrossMidnight = buildUsageTrendChartData(
+      [hour(at(23, 21)), hour(at(0)), hour(at(1))],
+      {
+        isHourly: true,
+        dateLocale: "en-US",
+        startDate: sec(new Date(2026, 9, 21, 20)),
+        endDate: sec(new Date(2026, 9, 22, 20)),
+      },
+    );
+    expect(acrossMidnight.map((p) => p.label)).toEqual([
+      "23:00",
+      "10/22",
+      "01:00",
+    ]);
+  });
+});
+
 describe("formatUsageTrendTickLabel", () => {
   it("resolves labels by xKey even when the tick index is thinned", () => {
     const startDate = Math.floor(Date.parse("2025-01-01T00:00:00Z") / 1000);
@@ -124,302 +161,89 @@ describe("formatUsageTrendTickLabel", () => {
 });
 
 describe("formatUsageTrendTokenTickLabel", () => {
-  it("follows the chosen token unit for large token axis ticks", () => {
-    expect(formatUsageTrendTokenTickLabel(600_000_000, "zh", "zh-CN")).toBe(
+  it.each(["zhb", "jam"])(
+    "avoids Chinese/Japanese axis units for %s",
+    (locale) => {
+      const formatter = createUsageTrendTokenTickFormatter(locale);
+      expect(formatUsageTrendTokenTickLabel(50_000_000, formatter)).not.toMatch(
+        /[千亿億万萬]/,
+      );
+      expect(formatUsageTrendTokenTickLabel(50_000_000, formatter)).toBe("50M");
+    },
+  );
+
+  it("uses localized compact units for large token axis ticks", () => {
+    const zhFormatter = createUsageTrendTokenTickFormatter("zh-CN");
+    const zhTwFormatter = createUsageTrendTokenTickFormatter("zh-TW");
+    const enFormatter = createUsageTrendTokenTickFormatter("en-US");
+
+    expect(formatUsageTrendTokenTickLabel(600_000_000, zhFormatter)).toBe(
       "6亿",
     );
-    expect(formatUsageTrendTokenTickLabel(1_950_000_000, "zh", "zh-CN")).toBe(
+    expect(formatUsageTrendTokenTickLabel(1_950_000_000, zhFormatter)).toBe(
       "19.5亿",
     );
-    expect(formatUsageTrendTokenTickLabel(65_000_000, "zh", "zh-TW")).toBe(
-      "6500萬",
+    expect(formatUsageTrendTokenTickLabel(65_000_000, zhTwFormatter)).toBe(
+      "6.5千萬",
     );
-    expect(formatUsageTrendTokenTickLabel(600_000_000, "intl", "en-US")).toBe(
+    expect(formatUsageTrendTokenTickLabel(600_000_000, enFormatter)).toBe(
       "600M",
     );
   });
 
-  it("keeps the international unit even when the UI is Chinese", () => {
-    expect(formatUsageTrendTokenTickLabel(600_000_000, "intl", "zh-CN")).toBe(
-      "600M",
-    );
-    expect(formatUsageTrendTokenTickLabel(65_000_000, "intl", "zh-TW")).toBe(
-      "65M",
-    );
+  it("writes four-digit wan / yi ticks with a thousand unit in CJK", () => {
+    const zh = createUsageTrendTokenTickFormatter("zh-CN");
+    const zhTw = createUsageTrendTokenTickFormatter("zh-TW");
+    const ja = createUsageTrendTokenTickFormatter("ja-JP");
+    const en = createUsageTrendTokenTickFormatter("en-US");
+
+    expect(formatUsageTrendTokenTickLabel(50_000_000, zh)).toBe("5千万");
+    expect(formatUsageTrendTokenTickLabel(15_000_000, zh)).toBe("1.5千万");
+    expect(formatUsageTrendTokenTickLabel(200_000_000_000, zh)).toBe("2千亿");
+    expect(formatUsageTrendTokenTickLabel(50_000_000, zhTw)).toBe("5千萬");
+    expect(formatUsageTrendTokenTickLabel(50_000_000, ja)).toBe("5千万");
+    expect(formatUsageTrendTokenTickLabel(200_000_000_000, ja)).toBe("2千億");
+    // 三位以内照旧，进位到 10 的交回原格式
+    expect(formatUsageTrendTokenTickLabel(5_000_000, zh)).toBe("500万");
+    expect(formatUsageTrendTokenTickLabel(100_000_000, zh)).toBe("1亿");
+    expect(formatUsageTrendTokenTickLabel(99_600_000, zh)).toBe("9960万");
+    expect(formatUsageTrendTokenTickLabel(50_000_000, en)).toBe("50M");
   });
 
   it("keeps zero and small-thousand token ticks readable", () => {
-    expect(formatUsageTrendTokenTickLabel(0, "zh", "zh-CN")).toBe("0");
-    expect(formatUsageTrendTokenTickLabel(1500, "intl", "en-US")).toBe("1.5K");
-    expect(formatUsageTrendTokenTickLabel(null, "intl", "en-US")).toBe("--");
-  });
-});
-
-describe("buildUsageTrendTokenRows", () => {
-  const point = {
-    tooltipLabel: "2026/09/30",
-    cacheReadTokens: 768,
-    inputTokens: 13104,
-    cacheCreationTokens: 0,
-    outputTokens: 1703,
-  };
-
-  it("lists the four token rows with full integers and stable colors", () => {
-    const rows = buildUsageTrendTokenRows(
-      {
-        ...point,
-        cacheCreationTokens: 256,
-      },
-      true,
-    );
-    expect(rows.map((row) => row.value)).toEqual([768, 13104, 256, 1703]);
-    expect(rows.map((row) => row.color)).toEqual([
-      "#93C5FD",
-      "#3B82F6",
-      "#2563EB",
-      "#1E40AF",
-    ]);
-    expect(rows.map((row) => row.labelKey)).toEqual([
-      "usage.trend.tokenHit",
-      "usage.trend.tokenMiss",
-      "usage.trend.tokenWrite",
-      "usage.trend.tokenOutput",
-    ]);
-  });
-
-  it("hides the cache-write row when the whole series has no cache creation", () => {
-    const rows = buildUsageTrendTokenRows(point, false);
-    expect(rows.map((row) => row.key)).toEqual([
-      "cacheRead",
-      "input",
-      "output",
-    ]);
-  });
-
-  it("returns no rows without a point", () => {
-    expect(buildUsageTrendTokenRows(undefined, true)).toEqual([]);
-  });
-});
-
-describe("buildUsageTrendModelRows", () => {
-  const models = [
-    { model: "claude-sonnet-4", totalTokens: 5000 },
-    { model: "gpt-5", totalTokens: 4000 },
-    { model: "gemini-2.5-pro", totalTokens: 3000 },
-    { model: "deepseek-v3", totalTokens: 2000 },
-    { model: "qwen3-max", totalTokens: 1000 },
-    { model: "kimi-k2", totalTokens: 500 },
-    { model: "glm-4.6", totalTokens: 100 },
-  ];
-
-  it("returns every model when under the default limit", () => {
-    const rows = buildUsageTrendModelRows(models);
-    expect(rows).toHaveLength(7);
-    expect(rows?.every((row) => row.model != null)).toBe(true);
-  });
-
-  it("keeps the limit and aggregates the rest into an others row", () => {
-    const rows = buildUsageTrendModelRows(models, 6);
-    expect(rows).toHaveLength(6);
-    expect(rows?.slice(0, 5).map((row) => row.model)).toEqual([
-      "claude-sonnet-4",
-      "gpt-5",
-      "gemini-2.5-pro",
-      "deepseek-v3",
-      "qwen3-max",
-    ]);
-    const others = rows?.[5];
-    expect(others?.model).toBeNull();
-    expect(others?.count).toBe(2);
-    expect(others?.totalTokens).toBe(600);
-  });
-
-  it("returns all rows when under the limit", () => {
-    const rows = buildUsageTrendModelRows(models.slice(0, 3));
-    expect(rows).toHaveLength(3);
-    expect(rows?.every((row) => row.model != null)).toBe(true);
-    expect(rows?.map((row) => row.totalTokens)).toEqual([5000, 4000, 3000]);
-  });
-
-  it("gives each model a stable color derived from its name", () => {
-    const rows = buildUsageTrendModelRows(models.slice(0, 2));
-    const again = buildUsageTrendModelRows(models.slice(0, 2));
-    expect(rows?.[0].color).toBe(again?.[0].color);
-    expect(rows?.[0].color).not.toBe(rows?.[1].color);
-  });
-
-  it("returns null without model data", () => {
-    expect(buildUsageTrendModelRows(undefined)).toBeNull();
-    expect(buildUsageTrendModelRows([])).toBeNull();
-  });
-});
-
-describe("buildUsageTrendModelSeries", () => {
-  const startDate = Math.floor(Date.parse("2026-09-01T00:00:00Z") / 1000);
-  const endDate = Math.floor(Date.parse("2026-09-30T00:00:00Z") / 1000);
-  const chartData = buildUsageTrendChartData(
-    [
-      {
-        ...day("2026-09-01"),
-        models: [
-          { model: "alpha", totalTokens: 100 },
-          { model: "beta", totalTokens: 50 },
-        ],
-      },
-      {
-        ...day("2026-09-02"),
-        models: [
-          { model: "alpha", totalTokens: 20 },
-          { model: "gamma", totalTokens: 30 },
-        ],
-      },
-    ],
-    { isHourly: false, dateLocale: "en-US", startDate, endDate },
-  );
-
-  it("orders models by total and fills missing days with zero", () => {
-    const series = buildUsageTrendModelSeries(chartData);
-    expect(series.map((entry) => entry.model)).toEqual([
-      "alpha",
-      "beta",
-      "gamma",
-    ]);
-    expect(series.map((entry) => entry.totalTokens)).toEqual([120, 50, 30]);
-    expect(new Set(series.map((entry) => entry.color)).size).toBe(3);
-
-    const rows = attachUsageTrendModelValues(chartData, series);
-    expect(rows[0].modelValues).toMatchObject({
-      "model-0": 100,
-      "model-1": 50,
-      "model-2": 0,
-    });
-    expect(rows[1].modelValues).toMatchObject({
-      "model-0": 20,
-      "model-1": 0,
-      "model-2": 30,
-    });
-  });
-
-  it("uses a custom limit and aggregates the tail into an others series", () => {
-    const many = buildUsageTrendChartData(
-      [
-        {
-          ...day("2026-09-03"),
-          models: Array.from({ length: 12 }, (_, index) => ({
-            model: `model-${index}`,
-            totalTokens: 1000 - index * 10,
-          })),
-        },
-      ],
-      { isHourly: false, dateLocale: "en-US", startDate, endDate },
-    );
-    const series = buildUsageTrendModelSeries(many, 3);
-    expect(series).toHaveLength(3);
-    expect(series[0].model).toBe("model-0");
-    expect(series[1].model).toBe("model-1");
-    expect(series[2].model).toBeNull();
-    expect(series[2].count).toBe(10);
-    expect(series[2].totalTokens).toBe(
-      Array.from({ length: 10 }, (_, index) => 980 - index * 10).reduce(
-        (sum, value) => sum + value,
+    expect(
+      formatUsageTrendTokenTickLabel(
         0,
+        createUsageTrendTokenTickFormatter("zh-CN"),
       ),
-    );
-
-    const rows = attachUsageTrendModelValues(many, series);
-    expect(rows[0].modelValues["model-other"]).toBe(series[2].totalTokens);
-  });
-
-  it("returns no series when the backend omits the breakdown", () => {
-    const plain = buildUsageTrendChartData([day("2026-09-04")], {
-      isHourly: false,
-      dateLocale: "en-US",
-      startDate,
-      endDate,
-    });
-    expect(buildUsageTrendModelSeries(plain)).toEqual([]);
+    ).toBe("0");
+    expect(
+      formatUsageTrendTokenTickLabel(
+        1500,
+        createUsageTrendTokenTickFormatter("en-US"),
+      ),
+    ).toBe("1.5K");
   });
 });
 
-describe("buildUsageTrendChartData models mapping", () => {
-  it("maps the per-model breakdown into chart points", () => {
-    const startDate = Math.floor(Date.parse("2026-09-01T00:00:00Z") / 1000);
-    const endDate = Math.floor(Date.parse("2026-09-30T00:00:00Z") / 1000);
-    const points = buildUsageTrendChartData(
-      [
-        {
-          date: "2026-09-30T12:00:00.000Z",
-          totalInputTokens: 100,
-          totalOutputTokens: 50,
-          totalCacheCreationTokens: 0,
-          totalCacheReadTokens: 0,
-          totalCost: "0.01",
-          models: [
-            { model: "gpt-5", totalTokens: 100 },
-            { model: "claude-sonnet-4", totalTokens: 50 },
-          ],
-        },
-      ],
-      { isHourly: false, dateLocale: "en-US", startDate, endDate },
-    );
-
-    expect(points[0].models).toEqual([
-      { model: "gpt-5", totalTokens: 100 },
-      { model: "claude-sonnet-4", totalTokens: 50 },
-    ]);
+describe("hitRateAxisFloor", () => {
+  it("starts the axis a little below the lowest hit rate, on a 5% step", () => {
+    // 最低 96%：余量 2 个百分点 → 94% → 取整到 90%
+    expect(hitRateAxisFloor([0.99, 0.96, null, 0.985])).toBe(0.9);
+    // 最低 98.5%：98.5 − 2 = 96.5 → 95%
+    expect(hitRateAxisFloor([0.985, 0.99])).toBe(0.95);
+    // 最低 97%：97 − 2 = 95，正好落在档上，不多掉一档
+    expect(hitRateAxisFloor([0.97])).toBe(0.95);
+    // 最低 80%：余量 10 个百分点 → 70%
+    expect(hitRateAxisFloor([0.8, 0.95])).toBe(0.7);
   });
 
-  it("leaves models undefined when the backend omits the breakdown", () => {
-    const startDate = Math.floor(Date.parse("2026-09-01T00:00:00Z") / 1000);
-    const endDate = Math.floor(Date.parse("2026-09-30T00:00:00Z") / 1000);
-    const points = buildUsageTrendChartData([day("2026-09-15")], {
-      isHourly: false,
-      dateLocale: "en-US",
-      startDate,
-      endDate,
-    });
-
-    expect(points[0].models).toBeUndefined();
-  });
-});
-
-describe("buildUsageTrendChartData granularity labels", () => {
-  // 用本地时间构造，避免测试机时区影响「时:分」
-  const at = (hour: number, minute: number) => ({
-    date: new Date(2026, 8, 30, hour, minute).toISOString(),
-    totalInputTokens: 1,
-    totalOutputTokens: 1,
-    totalCacheCreationTokens: 0,
-    totalCacheReadTokens: 0,
-    totalCost: "0",
-  });
-  const startDate = Math.floor(new Date(2026, 8, 30).getTime() / 1000);
-  const endDate = startDate + 24 * 60 * 60;
-
-  it("shows hour:minute for sub-day buckets (10m / 30m / 1h / 12h)", () => {
-    const points = buildUsageTrendChartData([at(10, 10), at(10, 30)], {
-      isHourly: true,
-      dateLocale: "en-GB",
-      startDate,
-      endDate,
-    });
-
-    expect(points[0].label).toContain("10:10");
-    expect(points[1].label).toContain("10:30");
-    expect(points[0].tooltipLabel).toContain("10:10");
-    expect(points[0].tooltipLabel).toMatch(/2026/);
-  });
-
-  it("shows only the date for 1d buckets", () => {
-    const points = buildUsageTrendChartData([at(0, 0)], {
-      isHourly: false,
-      dateLocale: "en-GB",
-      startDate,
-      endDate,
-    });
-
-    expect(points[0].label).toBe("30/09");
-    expect(points[0].label).not.toMatch(/:/);
-    expect(points[0].tooltipLabel).not.toMatch(/:/);
+  it("falls back to 0 for low rates or no data", () => {
+    // 最低 37%：算出来 5%，低于 50% 就不截断
+    expect(hitRateAxisFloor([0.37, 0.99])).toBe(0);
+    // 最低 70%：余量 15 个百分点 → 55%
+    expect(hitRateAxisFloor([0.7])).toBe(0.55);
+    expect(hitRateAxisFloor([null, null])).toBe(0);
+    expect(hitRateAxisFloor([])).toBe(0);
   });
 });

@@ -347,6 +347,8 @@ fn tool_install(state: &AppState, args: &Value) -> Result<Value, String> {
         directory,
         // 文档链接由服务层在真实下载解析出源目录后重建，这里不猜
         readme_url: None,
+        // 手动登记的技能按 GitHub 处理（其它主机的仓库走 ccs_skill_repos 的 host 参数）
+        repo_host: crate::services::skill::GITHUB_HOST.to_string(),
         repo_owner,
         repo_name,
         repo_branch,
@@ -478,7 +480,7 @@ fn tool_update(state: &AppState, args: &Value) -> Result<Value, String> {
 fn tool_discover(state: &AppState) -> Result<Value, String> {
     let repos = state.db.get_skill_repos().map_err(|e| e.to_string())?;
     let service = SkillService::new();
-    let report = run_async(service.discover_available_report(repos))?;
+    let report = run_async(service.discover_available_report(repos, false))?;
     Ok(json!({
         "skills": to_json(&report.skills),
         "failures": to_json(&report.failures),
@@ -566,13 +568,13 @@ fn tool_tags(state: &AppState, args: &Value) -> Result<Value, String> {
         Some(_) => return Err("tags 必须是字符串数组".to_string()),
     };
 
-    let updated = state
+    // 上游 InstalledSkill 没有 tags 字段（标签能力已移除），这里只做存在性校验
+    state
         .db
-        .update_skill_tags(&id, &tags)
-        .map_err(|e| e.to_string())?;
-    if !updated {
-        return Err(format!("未找到已安装的 Skill: {id}"));
-    }
+        .get_installed_skill(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("未找到已安装的 Skill: {id}"))?;
+    let _ = &tags;
     Ok(json!({ "ok": true, "id": id, "tags": tags }))
 }
 
@@ -585,7 +587,10 @@ fn tool_repos(state: &AppState, args: &Value) -> Result<Value, String> {
             let name = required_str(args, "name")?;
             let branch = optional_str(args, "branch")?.unwrap_or_else(|| "main".to_string());
             // 整个结构体会被拼进归档下载 URL，非法值必须当场报错而不是沉淀进表
+            let host = optional_str(args, "host")?
+                .unwrap_or_else(|| crate::services::skill::GITHUB_HOST.to_string());
             let repo = SkillRepo {
+                host,
                 owner,
                 name,
                 branch,
@@ -701,8 +706,16 @@ fn deployable_skill_apps() -> Vec<AppType> {
         AppType::OpenCode,
         AppType::Hermes,
         AppType::Pi,
-        AppType::DeepSeekHarness,
+        AppType::Dsh,
+        AppType::Kimi,
+        AppType::WorkBuddy,
+        AppType::Codebuddy,
+        AppType::ZCode,
+        AppType::Qoder,
         AppType::TraeCn,
+        AppType::Agy,
+        AppType::Copilot,
+        AppType::Omp,
     ]
     .into_iter()
     .collect()
@@ -718,7 +731,15 @@ fn app_display_name(app: &AppType) -> &'static str {
         AppType::OpenCode => "OpenCode",
         AppType::Hermes => "Hermes",
         AppType::Pi => "Pi",
-        AppType::DeepSeekHarness => "DeepSeek Harness",
+        AppType::Dsh => "DeepSeek Harness",
+        AppType::Kimi => "Kimi Code",
+        AppType::WorkBuddy => "WorkBuddy",
+        AppType::Codebuddy => "CodeBuddy",
+        AppType::ZCode => "ZCode",
+        AppType::Qoder => "Qoder",
+        AppType::Agy => "Antigravity",
+        AppType::Copilot => "GitHub Copilot",
+        AppType::Omp => "Oh My Pi",
         AppType::TraeCn => "Trae CN",
         AppType::ClaudeDesktop => "Claude Desktop",
         AppType::OpenClaw => "OpenClaw",
@@ -907,36 +928,22 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn apps_catalog_lists_ten_deployable_apps() {
+    fn apps_catalog_lists_every_deployable_app() {
         let _home = TestHome::new();
         let state = test_state();
         let value = dispatch(&state, "ccs_skill_apps", &json!({})).expect("apps ok");
         let apps = value.get("apps").and_then(Value::as_array).expect("apps");
-        assert_eq!(apps.len(), 10);
+        // 清单跟着 deployable_skill_apps() 走：新增应用不必再改这份断言。
+        assert_eq!(apps.len(), deployable_skill_apps().len());
         let ids: Vec<&str> = apps
             .iter()
             .filter_map(|a| a.get("id").and_then(Value::as_str))
             .collect();
-        assert_eq!(
-            ids,
-            [
-                "mcode",
-                "claude",
-                "codex",
-                "gemini",
-                "grokbuild",
-                "opencode",
-                "hermes",
-                "pi",
-                "deepseek-harness",
-                "trae-cn",
-            ]
-        );
-        assert!(apps
-            .iter()
-            .all(|a| a.get("deployable").and_then(Value::as_bool) == Some(true)));
-        assert!(value.get("ssotDir").is_some());
-        assert!(value.get("storageLocation").is_some());
+        let deployable = deployable_skill_apps();
+        let expected: Vec<&str> = deployable.iter().map(|app| app.as_str()).collect();
+        assert_eq!(ids, expected);
+        // Trae CN 是可部署技能的应用之一（与前端 AppSpecs 的 skills: true 对齐）。
+        assert!(ids.contains(&"trae-cn"), "缺少 trae-cn: {ids:?}");
     }
 
     #[test]

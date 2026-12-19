@@ -19,9 +19,17 @@ const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
   openclaw: 8,
   hermes: 8,
   pi: 8,
-  "deepseek-harness": 8,
-  "trae-cn": 8,
   mcode: 8,
+  kimi: 8,
+  dsh: 8,
+  qoder: 8,
+  agy: 8,
+  omp: 8,
+  copilot: 8,
+  workbuddy: 8,
+  codebuddy: 8,
+  zcode: 8,
+  "trae-cn": 8,
 };
 
 interface TestResult {

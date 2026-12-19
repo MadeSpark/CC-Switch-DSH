@@ -1,6 +1,16 @@
-#![allow(non_snake_case)]
+use crate::error::AppError;
+use tauri::{AppHandle, Emitter};
 
-use tauri::AppHandle;
+/// 开启统一会话历史后，后台把官方会话迁进共享组的那一轮跑完了（或失败）。
+const CODEX_UNIFY_MIGRATION_FINISHED_EVENT: &str = "codex-unify-migration-finished";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexUnifyMigrationFinished {
+    migrated_state_rows: usize,
+    migrated_jsonl_files: usize,
+    error: Option<String>,
+}
 
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
@@ -35,9 +45,6 @@ fn merge_settings_for_save(
         }
         _ => {}
     }
-    if incoming.model_presets.is_none() {
-        incoming.model_presets = existing.model_presets.clone();
-    }
     // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
     // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
@@ -46,36 +53,55 @@ fn merge_settings_for_save(
     // 客户端地址只经 set_proxy_client_host 保存（它还要重写客户端）；全量保存带的是前端
     // 缓存里的旧值，透传会把刚保存的地址冲掉。
     incoming.proxy_client_host = existing.proxy_client_host.clone();
-    // DSH 中转的两个开关只经 dsh_set_relay / dsh_set_restore_on_exit 保存（接管失败要回滚），
-    // 全量保存同样带的是前端缓存里的旧值。
-    incoming.dsh_relay_enabled = existing.dsh_relay_enabled;
-    incoming.dsh_restore_on_exit = existing.dsh_restore_on_exit;
+    // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
+    incoming.lightweight_mode = existing.lightweight_mode;
     incoming
 }
 
-/// 获取设置
+/// 尽力而为：某一项写不进去只记日志，下次开关或编辑时还会再写。
+fn reproject_qoder_edition(state: &crate::store::AppState) {
+    if let Err(err) = crate::mcp::qoder::sync_enabled(state) {
+        log::warn!("切换 Qoder 版本后写入 MCP 失败: {err}");
+    }
+    if let Err(err) =
+        crate::services::SkillService::sync_to_app(&state.db, &crate::app_config::AppType::Qoder)
+    {
+        log::warn!("切换 Qoder 版本后写入 Skills 失败: {err:#}");
+    }
+    if let Err(err) =
+        crate::services::PromptService::sync_to_live(state, crate::app_config::AppType::Qoder)
+    {
+        log::warn!("切换 Qoder 版本后写入提示词失败: {err}");
+    }
+}
+
+/// 尽力而为：切换 WorkBuddy 版本后把已开启的 MCP、Skills、提示词重新写进选中版本的目录。
+fn reproject_workbuddy_edition(state: &crate::store::AppState) {
+    if let Err(err) = crate::mcp::workbuddy::sync_enabled(state) {
+        log::warn!("切换 WorkBuddy 版本后写入 MCP 失败: {err}");
+    }
+    if let Err(err) = crate::services::SkillService::sync_to_app(
+        &state.db,
+        &crate::app_config::AppType::WorkBuddy,
+    ) {
+        log::warn!("切换 WorkBuddy 版本后写入 Skills 失败: {err:#}");
+    }
+    if let Err(err) = crate::services::PromptService::sync_to_live_preserving_existing(
+        state,
+        crate::app_config::AppType::WorkBuddy,
+    ) {
+        log::warn!("切换 WorkBuddy 版本后写入提示词失败: {err}");
+    }
+}
+
 #[tauri::command]
 pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
     Ok(crate::settings::get_settings_for_frontend())
 }
 
-/// 获取模型预设；没有保存过时返回空预设集合。
-#[tauri::command]
-pub fn get_model_presets() -> Result<crate::settings::ModelPresetSettings, String> {
-    Ok(crate::settings::get_model_presets())
-}
-
-/// 保存模型预设并返回实际落盘值。
-#[tauri::command]
-pub fn save_model_presets(
-    payload: crate::settings::ModelPresetSettings,
-) -> Result<crate::settings::ModelPresetSettings, String> {
-    crate::settings::save_model_presets(payload).map_err(|error| error.to_string())
-}
-
-/// 保存设置
 #[tauri::command]
 pub async fn save_settings(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::store::AppState>,
     settings: crate::settings::AppSettings,
 ) -> Result<bool, String> {
@@ -92,7 +118,69 @@ pub async fn save_settings(
         || merged.codex_stack_subagent_reasoning_effort
             != existing.codex_stack_subagent_reasoning_effort
         || merged.codex_stack_auto_review_model != existing.codex_stack_auto_review_model;
-    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
+    let tray_style_changed = merged.native_tray_menu != existing.native_tray_menu;
+    let visible_apps_changed = merged.visible_apps.clone().unwrap_or_default()
+        != existing.visible_apps.clone().unwrap_or_default();
+    let without_login_changed =
+        merged.codex_proxy_without_official_login != existing.codex_proxy_without_official_login;
+    let preserve_login_changed = merged.preserve_codex_official_auth_on_switch
+        != existing.preserve_codex_official_auth_on_switch;
+    let prev_qoder_edition = crate::qoder_config::edition_for(&existing);
+    let next_qoder_edition = crate::qoder_config::edition_for(&merged);
+    let qoder_edition_changed = next_qoder_edition != prev_qoder_edition;
+    let qoder_dir_changed = match next_qoder_edition {
+        crate::qoder_config::QoderEdition::Global => {
+            merged.qoder_config_dir != existing.qoder_config_dir
+        }
+        crate::qoder_config::QoderEdition::Cn => {
+            merged.qoder_cn_config_dir != existing.qoder_cn_config_dir
+        }
+    };
+    let prev_workbuddy_edition = crate::workbuddy_config::edition_for(&existing);
+    let next_workbuddy_edition = crate::workbuddy_config::edition_for(&merged);
+    let workbuddy_edition_changed = next_workbuddy_edition != prev_workbuddy_edition;
+    let workbuddy_dir_changed = match next_workbuddy_edition {
+        crate::workbuddy_config::WorkBuddyEdition::Cn => {
+            merged.workbuddy_config_dir != existing.workbuddy_config_dir
+        }
+        crate::workbuddy_config::WorkBuddyEdition::Global => {
+            merged.workbuddy_ai_config_dir != existing.workbuddy_ai_config_dir
+        }
+    };
+    let next_copilot_vscode = merged.copilot_vscode.clone();
+    let previous_copilot_vscode = existing.copilot_vscode.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::copilot_config::save_vscode_settings(
+            &previous_copilot_vscode,
+            &next_copilot_vscode,
+            || crate::settings::update_settings(merged),
+        )
+    })
+    .await
+    .map_err(|error| format!("Settings save task failed: {error}"))??;
+
+    // Qoder / WorkBuddy 只写选中的那个版本：换了版本或目录就把 MCP、Skills、提示词重新写进目标目录。
+    if qoder_edition_changed || qoder_dir_changed {
+        reproject_qoder_edition(state.inner());
+    }
+    if workbuddy_edition_changed || workbuddy_dir_changed {
+        reproject_workbuddy_edition(state.inner());
+    }
+
+    // 原生托盘菜单 / 托盘面板当场切换，不用重启。
+    if tray_style_changed {
+        crate::tray::apply_tray_style(&app);
+    } else if visible_apps_changed
+        || qoder_edition_changed
+        || qoder_dir_changed
+        || workbuddy_edition_changed
+        || workbuddy_dir_changed
+    {
+        // 托盘只列应用页里开着的应用：不管从哪条路径保存（侧栏「从侧栏隐藏」不会再调
+        // update_tray_menu），开关一变就重建托盘。Qoder / WorkBuddy 的「已添加」按当前版本的文件现算，
+        // 换了版本或目录也要重建。
+        crate::tray::refresh_tray_menu(&app);
+    }
 
     // 立即重写，失败时回滚设置，免得界面显示已改好、客户端还是旧的。
     if stack_settings_changed {
@@ -109,6 +197,41 @@ pub async fn save_settings(
             }
             return Err(format!(
                 "聚合设置未生效（Codex 配置重写失败） (The aggregation setting did not take effect: rewriting the Codex config failed): {err}"
+            ));
+        }
+    }
+
+    // 「暂停使用官方登录」只影响路由 / 聚合模式下写给 Codex 的内容：立即重写，失败回滚。
+    if without_login_changed {
+        if let Err(err) = crate::mode::controller::resync_codex_proxy(state.inner()).await {
+            log::warn!("「暂停使用官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
+            let mut rollback = crate::settings::get_settings();
+            rollback.codex_proxy_without_official_login =
+                existing.codex_proxy_without_official_login;
+            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
+                log::error!("回滚「暂停使用官方登录」设置失败: {rollback_err}");
+            }
+            return Err(format!(
+                "「暂停使用官方登录」未生效（Codex 配置重写失败） (\"Pause the official login\" did not take effect: rewriting the Codex config failed): {err}"
+            ));
+        }
+    }
+
+    // 「非接管切换时保留官方登录」只影响直连切到第三方：当前就是直连第三方时立即重写，
+    // 不必先切回官方卡再切回来；失败回滚。
+    if preserve_login_changed {
+        if let Err(err) =
+            crate::services::provider::reapply_current_codex_third_party_live(state.inner())
+        {
+            log::warn!("「非接管切换时保留官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
+            let mut rollback = crate::settings::get_settings();
+            rollback.preserve_codex_official_auth_on_switch =
+                existing.preserve_codex_official_auth_on_switch;
+            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
+                log::error!("回滚「非接管切换时保留官方登录」设置失败: {rollback_err}");
+            }
+            return Err(format!(
+                "「非接管切换时保留官方登录」未生效（Codex 配置重写失败） (\"Keep official login for direct switches\" did not take effect: rewriting the Codex config failed): {err}"
             ));
         }
     }
@@ -134,24 +257,43 @@ pub async fn save_settings(
         }
 
         if unify_codex_enabled {
-            // 后台执行存量迁移（openai 桶 → custom 桶；仅当用户勾选了迁入既有
+            // 后台把留在 openai 桶的会话迁进 custom 桶（仅当用户勾选了迁入既有
             // 会话，函数内部自门控）。大会话目录可能要读数秒，不能阻塞设置保存；
-            // 失败时不写完成标记，下次启动自动重试。
-            tauri::async_runtime::spawn_blocking(|| {
-                match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
+            // 失败时下次启动自动重试。
+            // 迁完（或失败）发事件给前端提示：「开启统一」时前端只说了“后台迁入中”，
+            // 用户要等到这一刻再重启 Codex，旧会话才会解锁。
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let finished = match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
                     Ok(outcome) => {
                         if let Some(reason) = outcome.skipped_reason {
                             log::debug!("○ Codex official history unify migration skipped: {reason}");
+                            None
                         } else {
                             log::info!(
                                 "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
                                 outcome.migrated_jsonl_files,
                                 outcome.migrated_state_rows
                             );
+                            Some(CodexUnifyMigrationFinished {
+                                migrated_state_rows: outcome.migrated_state_rows,
+                                migrated_jsonl_files: outcome.migrated_jsonl_files,
+                                error: None,
+                            })
                         }
                     }
                     Err(e) => {
                         log::warn!("✗ Codex official history unify migration failed: {e}");
+                        Some(CodexUnifyMigrationFinished {
+                            migrated_state_rows: 0,
+                            migrated_jsonl_files: 0,
+                            error: Some(e.to_string()),
+                        })
+                    }
+                };
+                if let Some(payload) = finished {
+                    if let Err(e) = app.emit(CODEX_UNIFY_MIGRATION_FINISHED_EVENT, payload) {
+                        log::warn!("发送 Codex 统一迁移完成事件失败: {e}");
                     }
                 }
             });
@@ -189,7 +331,7 @@ pub async fn has_codex_unify_history_backup() -> Result<bool, String> {
 /// （这时「经典子 agent 工具」开关不生效，界面上提示）。
 #[tauri::command]
 pub async fn codex_forces_multi_agent_v2() -> Result<bool, String> {
-    let text = crate::codex_config::read_codex_config_text().map_err(|e| e.to_string())?;
+    let text = crate::codex_config::read_codex_config_text()?;
     Ok(crate::codex_config::codex_config_forces_multi_agent_v2(
         &text,
     ))
@@ -197,8 +339,8 @@ pub async fn codex_forces_multi_agent_v2() -> Result<bool, String> {
 
 /// Codex 会话压缩开关（`[features] local_thread_store_compression`）当前是否开启。
 #[tauri::command]
-pub async fn get_codex_session_compression() -> Result<bool, String> {
-    crate::services::codex_session_compression::is_enabled().map_err(|e| e.to_string())
+pub async fn get_codex_session_compression() -> Result<bool, AppError> {
+    crate::services::codex_session_compression::is_enabled()
 }
 
 /// 开关 Codex 会话压缩，返回写入后的状态。
@@ -208,12 +350,11 @@ pub async fn set_codex_session_compression(
     enabled: bool,
 ) -> Result<bool, String> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    Ok(tauri::async_runtime::spawn_blocking(move || {
         crate::services::codex_session_compression::set_enabled(&db, enabled)
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())??)
 }
 
 /// Codex 会话目录（sessions + archived_sessions）当前占用的字节数。
@@ -234,8 +375,7 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         crate::codex_history_migration::restore_codex_official_history_from_backups()
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())??;
 
     if let Some(reason) = &outcome.skipped_reason {
         log::debug!("○ Codex official history restore skipped: {reason}");
@@ -274,12 +414,11 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 应用使用本地版本，不再检查远程应用更新。
+/// 检查是否有可用的应用更新，返回可用的新版本号（无更新时返回 None）。
 ///
-/// 保留命令契约供数据库版本过新的恢复界面调用；返回 `None` 表示升级应用不能
-/// 通过远程更新解决当前兼容性问题。
+/// 应用自身更新检测已移除：始终返回 None，数据库版本过新界面按不兼容处理。
 #[tauri::command]
-pub async fn check_app_update_available(_app: AppHandle) -> Result<Option<String>, String> {
+pub async fn check_app_update_available() -> Result<Option<String>, String> {
     Ok(None)
 }
 
@@ -300,7 +439,6 @@ pub async fn set_app_config_dir_override(
     Ok(true)
 }
 
-/// 设置开机自启
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
     if enabled {
@@ -316,56 +454,46 @@ mod tests {
     use super::merge_settings_for_save;
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
-        CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, ModelPreset,
-        ModelPresetParams, ModelPresetSettings, S3SyncSettings, WebDavSyncSettings,
+        CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, S3SyncSettings,
+        WebDavSyncSettings,
     };
 
     #[test]
-    fn save_settings_should_keep_the_existing_proxy_client_host() {
+    fn save_settings_preserves_backend_owned_fields_and_omitted_sync_configs() {
         let existing = AppSettings {
+            lightweight_mode: true,
             proxy_client_host: Some("172.25.144.1".to_string()),
-            ..AppSettings::default()
-        };
-
-        let merged = merge_settings_for_save(AppSettings::default(), &existing);
-
-        assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
-    }
-
-    #[test]
-    fn save_settings_should_preserve_existing_webdav_when_payload_omits_it() {
-        let existing = AppSettings {
             webdav_sync: Some(WebDavSyncSettings {
                 base_url: "https://dav.example.com".to_string(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
                 ..WebDavSyncSettings::default()
             }),
-            ..AppSettings::default()
-        };
-
-        let incoming = AppSettings::default();
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        assert!(merged.webdav_sync.is_some());
-        assert_eq!(
-            merged.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
-            Some("https://dav.example.com")
-        );
-    }
-
-    #[test]
-    fn save_settings_should_keep_incoming_webdav_when_present() {
-        let existing = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.old.example.com".to_string(),
-                username: "old".to_string(),
-                password: "old-pass".to_string(),
-                ..WebDavSyncSettings::default()
+            s3_sync: Some(S3SyncSettings {
+                bucket: "bucket".to_string(),
+                access_key_id: "ak".to_string(),
+                secret_access_key: "s3-secret".to_string(),
+                ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
 
+        let merged = merge_settings_for_save(AppSettings::default(), &existing);
+        assert!(merged.lightweight_mode);
+        assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
+        assert_eq!(
+            merged.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
+            Some("https://dav.example.com")
+        );
+        assert_eq!(
+            merged
+                .s3_sync
+                .as_ref()
+                .map(|v| v.secret_access_key.as_str()),
+            Some("s3-secret")
+        );
+
+        // Explicit incoming sync settings replace the previous values.
         let incoming = AppSettings {
             webdav_sync: Some(WebDavSyncSettings {
                 base_url: "https://dav.new.example.com".to_string(),
@@ -375,21 +503,21 @@ mod tests {
             }),
             ..AppSettings::default()
         };
-
-        let merged = merge_settings_for_save(incoming, &existing);
-
+        let replaced = merge_settings_for_save(incoming, &existing);
         assert_eq!(
-            merged.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
+            replaced.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
             Some("https://dav.new.example.com")
+        );
+        assert_eq!(
+            replaced.webdav_sync.as_ref().map(|v| v.password.as_str()),
+            Some("new-pass")
         );
     }
 
-    /// Regression test: frontend always receives empty password from
-    /// get_settings_for_frontend(). If a component accidentally spreads
-    /// the full settings object into save_settings, the empty password
-    /// must NOT overwrite the existing one.
+    /// Frontend receives redacted empty secrets from `get_settings_for_frontend()`;
+    /// saving a spread settings object must never wipe stored credentials.
     #[test]
-    fn save_settings_should_preserve_password_when_incoming_has_empty_password() {
+    fn save_settings_preserves_existing_secrets_when_incoming_is_empty() {
         let existing = AppSettings {
             webdav_sync: Some(WebDavSyncSettings {
                 base_url: "https://dav.example.com".to_string(),
@@ -397,392 +525,172 @@ mod tests {
                 password: "secret".to_string(),
                 ..WebDavSyncSettings::default()
             }),
+            s3_sync: Some(S3SyncSettings {
+                bucket: "bucket".to_string(),
+                access_key_id: "ak".to_string(),
+                secret_access_key: "s3-secret".to_string(),
+                ..S3SyncSettings::default()
+            }),
             ..AppSettings::default()
         };
-
-        // Simulate frontend sending settings with cleared password
         let incoming = AppSettings {
             webdav_sync: Some(WebDavSyncSettings {
                 base_url: "https://dav.example.com".to_string(),
                 username: "alice".to_string(),
-                password: "".to_string(),
+                password: String::new(),
                 ..WebDavSyncSettings::default()
+            }),
+            s3_sync: Some(S3SyncSettings {
+                bucket: "bucket".to_string(),
+                access_key_id: "ak".to_string(),
+                secret_access_key: String::new(),
+                ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
-
-        let merged = merge_settings_for_save(incoming, &existing);
-
+        let merged = merge_settings_for_save(incoming.clone(), &existing);
         assert_eq!(
             merged.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("secret"),
-            "empty password from frontend must not overwrite existing password"
+            Some("secret")
         );
-    }
-
-    /// When both incoming and existing have no password, merge should
-    /// work without panicking and keep the empty state.
-    #[test]
-    fn save_settings_should_handle_both_empty_passwords() {
-        let existing = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "".to_string(),
-                ..WebDavSyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        let incoming = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "".to_string(),
-                ..WebDavSyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        let merged = merge_settings_for_save(incoming, &existing);
-
         assert_eq!(
-            merged.webdav_sync.as_ref().map(|v| v.password.as_str()),
+            merged
+                .s3_sync
+                .as_ref()
+                .map(|v| v.secret_access_key.as_str()),
+            Some("s3-secret")
+        );
+
+        // Both empty stays empty without panicking.
+        let both_empty = merge_settings_for_save(incoming.clone(), &incoming);
+        assert_eq!(
+            both_empty.webdav_sync.as_ref().map(|v| v.password.as_str()),
             Some("")
         );
     }
 
     #[test]
-    fn save_settings_should_preserve_existing_s3_when_payload_omits_it() {
-        let existing = AppSettings {
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: "secret".to_string(),
-                ..S3SyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        let incoming = AppSettings::default();
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        assert!(merged.s3_sync.is_some());
-        assert_eq!(
-            merged
-                .s3_sync
-                .as_ref()
-                .map(|v| v.secret_access_key.as_str()),
-            Some("secret")
-        );
-    }
-
-    #[test]
-    fn save_settings_should_preserve_s3_secret_when_incoming_has_empty_secret() {
-        let existing = AppSettings {
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: "secret".to_string(),
-                ..S3SyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        let incoming = AppSettings {
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: "".to_string(),
-                ..S3SyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        assert_eq!(
-            merged
-                .s3_sync
-                .as_ref()
-                .map(|v| v.secret_access_key.as_str()),
-            Some("secret")
-        );
-    }
-
-    #[test]
-    fn save_settings_should_preserve_local_migrations_when_payload_omits_it() {
-        let existing = AppSettings {
-            local_migrations: Some(LocalMigrations {
-                codex_third_party_history_provider_bucket_v1: Some(
-                    CodexThirdPartyHistoryProviderBucketMigration {
-                        completed_at: "2026-05-20T00:00:00Z".to_string(),
-                        target_provider_id: "custom".to_string(),
-                        source_provider_ids: vec!["rightcode".to_string()],
-                        migrated_jsonl_files: 2,
-                        migrated_state_rows: 3,
-                        scanned_history_files: true,
-                    },
-                ),
-                codex_provider_template_v1: Some(CodexProviderTemplateMigration {
-                    completed_at: "2026-05-20T00:01:00Z".to_string(),
-                    migrated_provider_ids: vec!["legacy".to_string()],
-                }),
-                codex_official_history_unify_v1: Some(CodexOfficialHistoryUnifyMigration {
-                    completed_at: "2026-06-12T00:00:00Z".to_string(),
+    fn save_settings_always_keeps_backend_local_migrations_authoritative() {
+        let sample_migrations = LocalMigrations {
+            codex_third_party_history_provider_bucket_v1: Some(
+                CodexThirdPartyHistoryProviderBucketMigration {
+                    completed_at: "2026-05-20T00:00:00Z".to_string(),
                     target_provider_id: "custom".to_string(),
-                    migrated_jsonl_files: 5,
-                    migrated_state_rows: 7,
-                    codex_config_dir: None,
-                }),
-                ..LocalMigrations::default()
+                    source_provider_ids: vec!["rightcode".to_string()],
+                    migrated_jsonl_files: 2,
+                    migrated_state_rows: 3,
+                    scanned_history_files: true,
+                },
+            ),
+            codex_provider_template_v1: Some(CodexProviderTemplateMigration {
+                completed_at: "2026-05-20T00:01:00Z".to_string(),
+                migrated_provider_ids: vec!["legacy".to_string()],
             }),
-            ..AppSettings::default()
+            codex_official_history_unify_v1: Some(CodexOfficialHistoryUnifyMigration {
+                completed_at: "2026-06-12T00:00:00Z".to_string(),
+                target_provider_id: "custom".to_string(),
+                migrated_jsonl_files: 5,
+                migrated_state_rows: 7,
+                codex_config_dir: None,
+            }),
+            ..LocalMigrations::default()
         };
 
-        let incoming = AppSettings::default();
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        let migration = merged
-            .local_migrations
-            .as_ref()
-            .and_then(|migrations| {
-                migrations
-                    .codex_third_party_history_provider_bucket_v1
-                    .as_ref()
-            })
-            .expect("local migration marker should be preserved");
-        assert_eq!(migration.target_provider_id, "custom");
-        assert_eq!(migration.migrated_jsonl_files, 2);
-        assert_eq!(migration.migrated_state_rows, 3);
-
-        let template_migration = merged
-            .local_migrations
-            .as_ref()
-            .and_then(|migrations| migrations.codex_provider_template_v1.as_ref())
-            .expect("template migration marker should be preserved");
-        assert_eq!(
-            template_migration.migrated_provider_ids,
-            vec!["legacy".to_string()]
-        );
-
-        let unify_migration = merged
-            .local_migrations
-            .as_ref()
-            .and_then(|migrations| migrations.codex_official_history_unify_v1.as_ref())
-            .expect("official unify migration marker should be preserved");
-        assert_eq!(unify_migration.migrated_jsonl_files, 5);
-        assert_eq!(unify_migration.migrated_state_rows, 7);
-    }
-
-    /// incoming 带有 local_migrations（哪怕是空的）也不能覆盖后端维护的标记。
-    #[test]
-    fn save_settings_should_keep_backend_migration_markers_over_incoming() {
         let existing = AppSettings {
-            local_migrations: Some(LocalMigrations {
-                codex_third_party_history_provider_bucket_v1: None,
-                codex_provider_template_v1: None,
-                codex_official_history_unify_v1: Some(CodexOfficialHistoryUnifyMigration {
-                    completed_at: "2026-06-12T00:00:00Z".to_string(),
-                    target_provider_id: "custom".to_string(),
-                    migrated_jsonl_files: 1,
-                    migrated_state_rows: 2,
-                    codex_config_dir: None,
-                }),
-                ..LocalMigrations::default()
-            }),
+            local_migrations: Some(sample_migrations.clone()),
             ..AppSettings::default()
         };
+        // Both omitted and empty incoming `local_migrations` preserve backend markers.
+        for incoming_migrations in [None, Some(LocalMigrations::default())] {
+            let incoming = AppSettings {
+                local_migrations: incoming_migrations,
+                ..AppSettings::default()
+            };
+            let merged = merge_settings_for_save(incoming, &existing);
+            let m = merged.local_migrations.as_ref().unwrap();
+            assert!(m.codex_third_party_history_provider_bucket_v1.is_some());
+            assert!(m.codex_provider_template_v1.is_some());
+            assert!(m.codex_official_history_unify_v1.is_some());
+        }
 
-        let incoming = AppSettings {
-            local_migrations: Some(LocalMigrations::default()),
+        // Stale incoming markers cannot resurrect cleared backend markers.
+        let stale_incoming = AppSettings {
+            local_migrations: Some(sample_migrations),
             ..AppSettings::default()
         };
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        assert!(merged
-            .local_migrations
-            .as_ref()
-            .and_then(|migrations| migrations.codex_official_history_unify_v1.as_ref())
-            .is_some());
-    }
-
-    /// 后端清掉 marker 后（如关闭统一会话开关）、前端缓存刷新前的全量保存
-    /// 会携带旧 marker；merge 必须忽略它，否则被"复活"的标记会让重新开启
-    /// 时误判已迁移而漏迁。
-    #[test]
-    fn save_settings_should_ignore_stale_incoming_migration_markers() {
-        let existing = AppSettings::default();
-
-        let incoming = AppSettings {
-            local_migrations: Some(LocalMigrations {
-                codex_official_history_unify_v1: Some(CodexOfficialHistoryUnifyMigration {
-                    completed_at: "2026-06-12T00:00:00Z".to_string(),
-                    target_provider_id: "custom".to_string(),
-                    migrated_jsonl_files: 1,
-                    migrated_state_rows: 2,
-                    codex_config_dir: None,
-                }),
-                ..LocalMigrations::default()
-            }),
-            ..AppSettings::default()
-        };
-        let merged = merge_settings_for_save(incoming, &existing);
-
-        assert!(merged.local_migrations.is_none());
-    }
-    #[test]
-    fn model_presets_serialize_with_camel_case_and_round_trip() {
-        let params = ModelPresetParams {
-            context_window: Some(128_000),
-            max_output_tokens: Some(16_000),
-            reasoning_effort: Some("high".to_string()),
-            temperature: Some(0.2),
-            extra_params: std::collections::BTreeMap::from([(
-                "cacheControl".to_string(),
-                serde_json::json!(true),
-            )]),
-        };
-        let settings = ModelPresetSettings {
-            presets: vec![ModelPreset {
-                id: "codex-high".to_string(),
-                name: "Codex High".to_string(),
-                model_id: "gpt-5-codex".to_string(),
-                params: params.clone(),
-            }],
-            generic: ModelPresetParams::default(),
-        };
-        let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(json["presets"][0]["modelId"], "gpt-5-codex");
-        assert_eq!(json["presets"][0]["contextWindow"], 128_000);
-        assert_eq!(json["presets"][0]["maxOutputTokens"], 16_000);
-        assert_eq!(json["presets"][0]["reasoningEffort"], "high");
-        assert_eq!(json["presets"][0]["extraParams"]["cacheControl"], true);
-        assert!(json["presets"][0].get("temperature").is_some());
-        assert_eq!(
-            serde_json::from_value::<ModelPresetSettings>(json)
-                .unwrap()
-                .presets[0]
-                .params,
-            params
+        assert!(
+            merge_settings_for_save(stale_incoming, &AppSettings::default())
+                .local_migrations
+                .is_none()
         );
-    }
-
-    #[test]
-    fn model_presets_default_when_legacy_settings_omit_field() {
-        let settings: AppSettings = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(settings.model_presets.is_none());
-    }
-
-    #[test]
-    fn save_settings_preserves_model_presets_when_payload_omits_them() {
-        let existing = AppSettings {
-            model_presets: Some(ModelPresetSettings {
-                presets: vec![ModelPreset {
-                    id: "preset-1".to_string(),
-                    name: "Preset 1".to_string(),
-                    model_id: "model-1".to_string(),
-                    params: ModelPresetParams::default(),
-                }],
-                generic: ModelPresetParams::default(),
-            }),
-            ..AppSettings::default()
-        };
-        let merged = merge_settings_for_save(AppSettings::default(), &existing);
-        assert_eq!(merged.model_presets, existing.model_presets);
     }
 }
 
-/// 获取开机自启状态
-#[tauri::command]
-pub async fn get_auto_launch_status() -> Result<bool, String> {
-    crate::auto_launch::is_auto_launch_enabled().map_err(|e| format!("获取开机自启状态失败: {e}"))
-}
-
-/// 获取整流器配置
 #[tauri::command]
 pub async fn get_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::RectifierConfig, String> {
-    state.db.get_rectifier_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::RectifierConfig, AppError> {
+    state.db.get_rectifier_config()
 }
 
-/// 设置整流器配置
 #[tauri::command]
 pub async fn set_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::RectifierConfig,
 ) -> Result<bool, String> {
-    state
-        .db
-        .set_rectifier_config(&config)
-        .map_err(|e| e.to_string())?;
+    state.db.set_rectifier_config(&config)?;
     Ok(true)
 }
 
-/// 获取优化器配置
 #[tauri::command]
 pub async fn get_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::OptimizerConfig, String> {
-    state.db.get_optimizer_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::OptimizerConfig, AppError> {
+    state.db.get_optimizer_config()
 }
 
-/// 设置优化器配置
 #[tauri::command]
 pub async fn set_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::OptimizerConfig,
 ) -> Result<bool, String> {
-    state
-        .db
-        .set_optimizer_config(&config)
-        .map_err(|e| e.to_string())?;
+    state.db.set_optimizer_config(&config)?;
     Ok(true)
 }
 
-/// 获取 Copilot 优化器配置
 #[tauri::command]
-pub async fn get_copilot_optimizer_config(
+pub async fn get_privacy_filter_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::CopilotOptimizerConfig, String> {
-    state
-        .db
-        .get_copilot_optimizer_config()
-        .map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::PrivacyFilterConfig, AppError> {
+    state.db.get_privacy_filter_config()
 }
 
-/// 设置 Copilot 优化器配置
 #[tauri::command]
-pub async fn set_copilot_optimizer_config(
+pub async fn set_privacy_filter_config(
     state: tauri::State<'_, crate::AppState>,
-    config: crate::proxy::types::CopilotOptimizerConfig,
+    config: crate::proxy::types::PrivacyFilterConfig,
 ) -> Result<bool, String> {
-    state
-        .db
-        .set_copilot_optimizer_config(&config)
-        .map_err(|e| e.to_string())?;
+    state.db.set_privacy_filter_config(&config)?;
+    if config.enabled {
+        // 规则编译有一次性耗时，开关打开时在后台预热，不压到第一个请求上
+        std::thread::spawn(crate::proxy::privacy_filter::warm_up);
+    }
     Ok(true)
 }
 
-/// 获取日志配置
 #[tauri::command]
 pub async fn get_log_config(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::LogConfig, String> {
-    state.db.get_log_config().map_err(|e| e.to_string())
+) -> Result<crate::proxy::types::LogConfig, AppError> {
+    state.db.get_log_config()
 }
 
-/// 设置日志配置
 #[tauri::command]
 pub async fn set_log_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::LogConfig,
 ) -> Result<bool, String> {
-    state
-        .db
-        .set_log_config(&config)
-        .map_err(|e| e.to_string())?;
+    state.db.set_log_config(&config)?;
     log::set_max_level(config.to_level_filter());
     log::info!(
         "日志配置已更新: enabled={}, level={}",

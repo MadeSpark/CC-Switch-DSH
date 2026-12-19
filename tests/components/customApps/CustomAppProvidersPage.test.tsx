@@ -156,7 +156,7 @@ describe("CustomAppProvidersPage 供应商列表", () => {
 });
 
 describe("CustomAppProvidersPage 新建供应商", () => {
-  it("点击添加供应商打开弹窗，slug 自动派生且转为小写", async () => {
+  it("点击添加供应商打开全屏编辑页，slug 自动派生且转为小写", async () => {
     renderPage();
     await userEvent.click(
       await screen.findByRole("button", { name: "添加供应商" }),
@@ -167,7 +167,7 @@ describe("CustomAppProvidersPage 新建供应商", () => {
     expect(
       screen.getByRole("button", { name: "返回供应商列表" }),
     ).toBeInTheDocument();
-    const nameInput = await screen.findByLabelText("显示名称");
+    const nameInput = await screen.findByLabelText("名称");
     await userEvent.type(nameInput, "My Provider");
     const idInput = screen.getByLabelText("供应商标识");
     await waitFor(() => expect(idInput).toHaveValue("my-provider"));
@@ -197,7 +197,7 @@ describe("CustomAppProvidersPage 新建供应商", () => {
     );
     const idInput = await screen.findByLabelText("供应商标识");
     await userEvent.type(idInput, "fixed-id");
-    const nameInput = screen.getByLabelText("显示名称");
+    const nameInput = screen.getByLabelText("名称");
     await userEvent.type(nameInput, "另一个");
     await waitFor(() => expect(idInput).toHaveValue("fixed-id"));
   });
@@ -222,13 +222,13 @@ describe("CustomAppProvidersPage 新建供应商", () => {
     const idInput = screen.getByLabelText("供应商标识");
     await userEvent.type(idInput, "WorkBuddy");
     await userEvent.tab();
-    await userEvent.type(screen.getByLabelText("显示名称"), "供应商X");
+    await userEvent.type(screen.getByLabelText("名称"), "供应商X");
     await userEvent.type(
       screen.getByLabelText("Base URL"),
       "https://api.example.com",
     );
-    await userEvent.type(screen.getByLabelText("API Key"), "sk-new");
-    await userEvent.click(screen.getByRole("button", { name: "添加" }));
+    await userEvent.type(screen.getByLabelText("API key"), "sk-new");
+    await userEvent.click(screen.getByRole("button", { name: "添加模型" }));
     await userEvent.type(screen.getByPlaceholderText("模型 ID"), "gpt-4o");
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeEnabled();
@@ -254,13 +254,13 @@ describe("CustomAppProvidersPage 新建供应商", () => {
     );
     const idInput = screen.getByLabelText("供应商标识");
     await userEvent.type(idInput, "a b!");
-    await userEvent.type(screen.getByLabelText("显示名称"), "供应商X");
+    await userEvent.type(screen.getByLabelText("名称"), "供应商X");
     await userEvent.type(
       screen.getByLabelText("Base URL"),
       "https://api.example.com",
     );
-    await userEvent.type(screen.getByLabelText("API Key"), "sk-new");
-    await userEvent.click(screen.getByRole("button", { name: "添加" }));
+    await userEvent.type(screen.getByLabelText("API key"), "sk-new");
+    await userEvent.click(screen.getByRole("button", { name: "添加模型" }));
     await userEvent.type(screen.getByPlaceholderText("模型 ID"), "gpt-4o");
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeDisabled();
@@ -271,7 +271,7 @@ describe("CustomAppProvidersPage 新建供应商", () => {
 });
 
 describe("CustomAppProvidersPage 编辑与删除", () => {
-  it("编辑：弹窗预填并保存调用 saveCustomAppProvider", async () => {
+  it("编辑：全屏页预填并保存调用 saveCustomAppProvider", async () => {
     vi.mocked(customAppsApi.saveCustomAppProvider).mockResolvedValue(true);
     renderPage();
     await userEvent.click(await screen.findByRole("button", { name: "编辑" }));
@@ -284,7 +284,7 @@ describe("CustomAppProvidersPage 编辑与删除", () => {
     const idInput = await screen.findByLabelText("供应商标识");
     expect(idInput).toHaveValue("provider-a");
     expect(idInput).toBeDisabled();
-    const nameInput = screen.getByLabelText("显示名称");
+    const nameInput = screen.getByLabelText("名称");
     await userEvent.clear(nameInput);
     await userEvent.type(nameInput, "供应商A改");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));

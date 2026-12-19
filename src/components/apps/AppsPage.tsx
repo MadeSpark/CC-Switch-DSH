@@ -1,33 +1,78 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
+  type DragEndEvent,
+  type Modifier,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import {
   AlertTriangle,
   ArrowUpCircle,
   ChevronDown,
   Copy,
   Download,
+  GripVertical,
+  Info,
   LayoutGrid,
   Loader2,
   MoreHorizontal,
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import type { AppId } from "@/lib/api";
+import { settingsApi, type AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
-import type { ToolInstallationReport } from "@/lib/api/settings";
-import { extensionAppsApi } from "@/lib/api/extensionApps";
+import {
+  dshDesktopApi,
+  extensionAppsApi,
+  type DshChannel,
+} from "@/lib/api/extensionApps";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
+import type { ToolInstallationOverview } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
-import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
+import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
+import {
+  getDesktopAppStatus,
+  isToolPresent,
+  useAppDisplayOrder,
+} from "@/hooks/useAppDisplayOrder";
 import { useSettings } from "@/hooks/useSettings";
-import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { dshDesktopApi, type DshChannel } from "@/lib/api/dsh";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { qoderEdition, qoderToolId, type QoderEdition } from "@/config/qoder";
+import {
+  workbuddyAppName,
+  workbuddyEdition,
+  type WorkBuddyEdition,
+} from "@/config/workbuddy";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isUpdateAvailable } from "@/lib/version";
 import { cn } from "@/lib/utils";
+import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { V7ConfirmDialog } from "@/components/mcp/formBits";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Switch } from "@/components/ui/switch";
 import { HelpTip } from "@/components/ui/help-tip";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -52,7 +97,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
-import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
+import {
+  APP_DISPLAY_NAME,
+  AppGlyph,
+  type AppGlyphBadge,
+} from "@/components/shell/AppGlyph";
 import { ToolUpgradeConfirmDialog } from "@/components/settings/ToolUpgradeConfirmDialog";
 import { ToolInstallRow } from "@/components/settings/ToolInstallRow";
 import { ToolErrorMessage } from "@/components/settings/ToolErrorMessage";
@@ -60,7 +109,8 @@ import { ToolUninstallConfirmDialog } from "./ToolUninstallConfirmDialog";
 import { ManualUninstallDialog } from "./ManualUninstallDialog";
 import {
   ENV_BADGE_CONFIG,
-  ONE_CLICK_INSTALL_COMMANDS,
+  installCommandsFor,
+  isDesktopManagedTool,
   TOOL_APP_IDS,
   TOOL_NAMES,
   toolDisplayName,
@@ -82,29 +132,77 @@ const SOURCE_LABEL: Record<string, string> = {
   pnpm: "pnpm",
   scoop: "Scoop",
   pip: "pip",
+  desktop: "OpenCode Desktop",
 };
 
+// WorkBuddy 是桌面应用、自己负责更新，这里和 Claude Desktop 一样只管侧栏显示
 type Row =
   | { kind: "tool"; tool: ToolName }
   | { kind: "desktop" }
-  | { kind: "extension"; app: AppId }
+  | { kind: "workbuddy" }
+  | { kind: "zcode" }
+  | { kind: "traeCn" }
   | { kind: "dsh" };
 
-const ROWS: Row[] = [
-  { kind: "tool", tool: "claude" },
-  { kind: "desktop" },
-  // Trae CN 由官方安装器安装/更新：这里只显示是否装好，不给安装/升级/卸载入口
-  { kind: "extension", app: "trae-cn" },
-  // DSH 桌面端提供官方渠道安装 / 更新，因此单列一行而不是走通用 CLI 安装
-  { kind: "dsh" },
-  ...TOOL_NAMES.filter((tool) => tool !== "claude" && tool !== "dsh").map(
-    (tool): Row => ({ kind: "tool", tool }),
-  ),
+const ROW_BY_APP = Object.fromEntries([
+  ["claude-desktop", { kind: "desktop" }],
+  ["workbuddy", { kind: "workbuddy" }],
+  ["zcode", { kind: "zcode" }],
+  ["trae-cn", { kind: "traeCn" }],
+  // DSH 桌面端单独走官方 feed 的安装 / 更新，不走通用 CLI 安装通道
+  ["dsh", { kind: "dsh" }],
+  ...TOOL_NAMES.filter((tool) => tool !== "dsh").map((tool) => [
+    TOOL_APP_IDS[tool],
+    { kind: "tool", tool },
+  ]),
+]) as Record<AppId, Row>;
+
+type RowSection = {
+  key: "all" | "installed" | "notInstalled";
+  title: string;
+  rows: Row[];
+};
+
+const rowKey = (row: Row): AppId =>
+  row.kind === "desktop"
+    ? "claude-desktop"
+    : row.kind === "workbuddy"
+      ? "workbuddy"
+      : row.kind === "zcode"
+        ? "zcode"
+        : row.kind === "traeCn"
+          ? "trae-cn"
+          : row.kind === "dsh"
+            ? "dsh"
+        : TOOL_APP_IDS[row.tool];
+
+// 只上下拖，且停在本组的列表框里：列表框裁掉超出的部分，拖出去整行会看不见
+const verticalDragModifiers: Modifier[] = [
+  ({ transform, draggingNodeRect, containerNodeRect }) => {
+    if (!draggingNodeRect || !containerNodeRect) return { ...transform, x: 0 };
+    const minY = containerNodeRect.top - draggingNodeRect.top;
+    const maxY = containerNodeRect.bottom - draggingNodeRect.bottom;
+    return {
+      ...transform,
+      x: 0,
+      y: Math.min(Math.max(transform.y, minY), maxY),
+    };
+  },
 ];
 
+type DragHandle = {
+  attributes: DraggableAttributes;
+  listeners: DraggableSyntheticListeners;
+  isDragging: boolean;
+};
+
+/** 可拖动的行把拖动把手交给里面的 `AppRow`（ToolRow 自己渲染 AppRow，不必逐层传参）。 */
+const DragHandleContext = createContext<DragHandle | null>(null);
+
 // 表头和应用行共用列宽；操作列宽取各行按钮和表头量宽按钮的最大值，最后一列是行尾的「⋯」菜单。
+// 版本列按内容取宽、最多 168px：它靠右对齐、右边各列等宽，各行仍然对得齐，省下的宽度留给应用名称。
 const APP_ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_168px_var(--apps-actions-width,0px)_56px_28px] items-center gap-x-4";
+  "grid grid-cols-[minmax(0,1fr)_fit-content(168px)_var(--apps-actions-width,0px)_56px_28px] items-center gap-x-4";
 
 function formatCheckedAt(timestamp: number, locale: string): string {
   const date = new Date(timestamp);
@@ -124,9 +222,157 @@ function formatCheckedAt(timestamp: number, locale: string): string {
  */
 export function AppsPage() {
   const { t, i18n } = useTranslation();
-  const tools = useToolManagement();
-  const { settings, updateSettings, autoSaveSettings } = useSettings();
+  const { settings, updateSettings, autoSaveSettings } = useSettings({
+    loadDirectories: false,
+    loadMetadata: false,
+  });
+  // Qoder CLI 的国际版 / 国内版是同一个应用，这里只显示设置里选的那个版本
+  const edition = qoderEdition(settings, i18n.language);
+  const qoderTool = qoderToolId(edition);
+  const tools = useToolManagement(qoderTool);
+  const [savingEdition, setSavingEdition] = useState(false);
+  const changeQoderEdition = async (next: QoderEdition) => {
+    if (!settings || savingEdition || next === edition) return;
+    const previous = settings.qoderEdition;
+    setSavingEdition(true);
+    updateSettings({ qoderEdition: next });
+    try {
+      await autoSaveSettings({ qoderEdition: next });
+    } catch {
+      updateSettings({ qoderEdition: previous });
+    } finally {
+      setSavingEdition(false);
+    }
+  };
+  const qoderEditionSubRow = (
+    <div className="ms-9 mt-2">
+      <SegmentedControl
+        size="sm"
+        aria-label={t("qoder.edition")}
+        className="w-[260px] max-w-full [&>button]:flex-1"
+        value={edition}
+        onValueChange={(next) => void changeQoderEdition(next)}
+        items={(["global", "cn"] as const).map((value) => ({
+          value,
+          label: t(
+            value === "cn" ? "qoder.chinaEdition" : "qoder.globalEdition",
+          ),
+          disabled:
+            !settings ||
+            savingEdition ||
+            tools.busyTools.has("qoder") ||
+            tools.busyTools.has("qodercn"),
+        }))}
+      />
+    </div>
+  );
+  const wbEdition = workbuddyEdition(settings, i18n.language);
+  const [savingWorkBuddyEdition, setSavingWorkBuddyEdition] = useState(false);
+  const changeWorkBuddyEdition = async (next: WorkBuddyEdition) => {
+    if (!settings || savingWorkBuddyEdition || next === wbEdition) return;
+    const previous = settings.workbuddyEdition;
+    setSavingWorkBuddyEdition(true);
+    updateSettings({ workbuddyEdition: next });
+    try {
+      await autoSaveSettings({ workbuddyEdition: next });
+    } catch {
+      updateSettings({ workbuddyEdition: previous });
+    } finally {
+      setSavingWorkBuddyEdition(false);
+    }
+  };
+  const workbuddyEditionSubRow = (
+    <div className="ms-9 mt-2">
+      <SegmentedControl
+        size="sm"
+        aria-label={t("workbuddy.edition")}
+        className="w-[260px] max-w-full [&>button]:flex-1"
+        value={wbEdition}
+        onValueChange={(next) => void changeWorkBuddyEdition(next)}
+        items={(["global", "cn"] as const).map((value) => ({
+          value,
+          label: t(
+            value === "cn"
+              ? "workbuddy.chinaEdition"
+              : "workbuddy.globalEdition",
+          ),
+          disabled: !settings || savingWorkBuddyEdition,
+        }))}
+      />
+    </div>
+  );
   const tableRef = useRef<HTMLDivElement>(null);
+  const { data: desktopStatus } = useQuery({
+    queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+    queryFn: () => providersApi.getClaudeDesktopStatus(),
+    staleTime: 30_000,
+  });
+  const { data: traeCnStatus } = useQuery({
+    queryKey: ["trae-cn-desktop-status"],
+    queryFn: () => extensionAppsApi.getTraeCnStatus(),
+    staleTime: 30_000,
+  });
+  const workbuddyStatusEnabled = Boolean(settings) && !savingWorkBuddyEdition;
+  const { data: workbuddyStatus } = useQuery({
+    queryKey: ["config-status", "workbuddy", wbEdition],
+    queryFn: () => getDesktopAppStatus("workbuddy"),
+    enabled: workbuddyStatusEnabled,
+    staleTime: 30_000,
+  });
+  const activeWorkbuddyStatus = workbuddyStatusEnabled
+    ? workbuddyStatus
+    : undefined;
+  const { data: zcodeStatus } = useQuery({
+    queryKey: ["config-status", "zcode"],
+    queryFn: () => getDesktopAppStatus("zcode"),
+    staleTime: 30_000,
+  });
+  const {
+    data: agyDesktopStatus,
+    isPending: isAgyDesktopStatusPending,
+    refetch: refetchAgyDesktopStatus,
+  } = useQuery({
+    queryKey: ["agy-desktop-status"],
+    queryFn: () => settingsApi.getAgyDesktopStatus(),
+    staleTime: 30_000,
+  });
+
+  // 与侧栏、应用配置共用探测结果及冷启动缓存，避免查询尚未完成时顺序不同。
+  const { orderedApps, installedApps, notInstalledApps, hasInstalledGrouping } =
+    useAppDisplayOrder(settings, i18n.language, { workbuddyStatusEnabled });
+  // 拖动仍更新完整的基准顺序，分组只影响展示。
+  const appOrder = orderAppIds(settings?.appOrder);
+  const toRow = (app: AppId): Row =>
+    app === "qoder" ? { kind: "tool", tool: qoderTool } : ROW_BY_APP[app];
+  const sections: RowSection[] = !hasInstalledGrouping
+    ? [
+        {
+          key: "all",
+          title: t("appsPage.columnApp"),
+          rows: orderedApps.map(toRow),
+        },
+      ]
+    : (
+        [
+          { key: "installed", apps: installedApps },
+          { key: "notInstalled", apps: notInstalledApps },
+        ] as const
+      )
+        .map(({ key, apps }) => ({
+          key,
+          title: t(
+            key === "installed"
+              ? "appsPage.sectionInstalled"
+              : "appsPage.sectionNotInstalled",
+            { count: apps.length },
+          ),
+          rows: apps.map(toRow),
+        }))
+        .filter((section) => section.rows.length > 0);
+  // 行换组会重新挂载，操作列的量宽要跟着重新观察新节点
+  const sectionLayoutKey = sections
+    .map((section) => `${section.key}:${section.rows.map(rowKey).join(",")}`)
+    .join("|");
 
   useLayoutEffect(() => {
     const table = tableRef.current;
@@ -147,7 +393,7 @@ export function AppsPage() {
     const observer = new ResizeObserver(updateActionWidth);
     actions.forEach((action) => observer.observe(action));
     return () => observer.disconnect();
-  }, []);
+  }, [sectionLayoutKey]);
 
   const [showCommands, setShowCommands] = useState(false);
   const [showUninstallCommands, setShowUninstallCommands] = useState(false);
@@ -168,16 +414,6 @@ export function AppsPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tools.toolDiagnostics]);
-  const { data: desktopStatus } = useQuery({
-    queryKey: ["claude-desktop-status"],
-    queryFn: () => providersApi.getClaudeDesktopStatus(),
-    staleTime: 30_000,
-  });
-  const { data: traeCnStatus } = useQuery({
-    queryKey: ["trae-cn-desktop-status"],
-    queryFn: () => extensionAppsApi.getTraeCnStatus(),
-    staleTime: 30_000,
-  });
 
   const visibleApps: VisibleApps = {
     ...DEFAULT_VISIBLE_APPS,
@@ -223,6 +459,195 @@ export function AppsPage() {
       })
     : t("appsPage.neverChecked");
 
+  const dragSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
+
+  // 在整份顺序里移动：组内两行之间夹着的别组应用相对次序不变
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!settings || !over || active.id === over.id) return;
+    const oldIndex = appOrder.indexOf(active.id as AppId);
+    const newIndex = appOrder.indexOf(over.id as AppId);
+    if (oldIndex === -1 || newIndex === -1) return;
+    const next = arrayMove(appOrder, oldIndex, newIndex);
+    const previous = settings.appOrder;
+    updateSettings({ appOrder: next });
+    void autoSaveSettings({ appOrder: next }).catch(() =>
+      updateSettings({ appOrder: previous }),
+    );
+  };
+
+  const agyDesktopSubRow = (
+    <div
+      data-agy-desktop-subrow
+      className={cn(
+        APP_ROW_GRID,
+        "mt-2.5 min-h-10 border-t border-border/60 pt-2.5",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-4">
+        <AppGlyph
+          app="agy"
+          size={20}
+          badge="desktop"
+          badgeClassName="bg-surface"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5 text-strong text-fg-1">
+            <span className="truncate">Antigravity Desktop</span>
+          </div>
+          {agyDesktopStatus?.installPath && (
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption text-fg-2">
+              <span
+                className="min-w-0 truncate font-mono"
+                title={agyDesktopStatus.installPath}
+              >
+                {agyDesktopStatus.installPath}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="text-end">
+        <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+          {isAgyDesktopStatusPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-fg-3" />
+          ) : agyDesktopStatus?.supported === false ? (
+            t("appsPage.desktopUnsupported")
+          ) : agyDesktopStatus?.installed ? (
+            agyDesktopStatus.version ? (
+              <span className="font-mono text-body font-medium tabular-nums text-fg-1">
+                {agyDesktopStatus.version}
+              </span>
+            ) : (
+              t("appsPage.desktopConnected")
+            )
+          ) : (
+            t("appsPage.notDetected")
+          )}
+          <HelpTip title="Antigravity Desktop" align="end">
+            {t("appsPage.agyDesktopHelp")}
+          </HelpTip>
+        </span>
+      </div>
+      <div />
+      <div />
+      <div />
+    </div>
+  );
+
+  // 没接入时：应用在本机写「未接入」，应用和配置文件都没找到写「未检测到」，免得被当成检测到了
+  const notConnectedLabel = (section: RowSection["key"]) =>
+    t(
+      section === "notInstalled"
+        ? "appsPage.notDetected"
+        : "appsPage.desktopNotConnected",
+    );
+
+  const renderRow = (row: Row, section: RowSection["key"]) =>
+    row.kind === "zcode" ? (
+      <AppRow
+        key="zcode"
+        app="zcode"
+        name={<span className="truncate">{APP_DISPLAY_NAME.zcode}</span>}
+        version={
+          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+            {zcodeStatus?.connected
+              ? t("appsPage.desktopConnected")
+              : notConnectedLabel(section)}
+            <HelpTip title={APP_DISPLAY_NAME.zcode} align="end">
+              {t("appsPage.zcodeHelp")}
+            </HelpTip>
+          </span>
+        }
+        visibility={visibilitySwitch("zcode")}
+      />
+    ) : row.kind === "workbuddy" ? (
+      <AppRow
+        key="workbuddy"
+        app="workbuddy"
+        name={<span className="truncate">{workbuddyAppName(wbEdition)}</span>}
+        version={
+          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+            {activeWorkbuddyStatus?.connected
+              ? t("appsPage.desktopConnected")
+              : notConnectedLabel(section)}
+            <HelpTip title={workbuddyAppName(wbEdition)} align="end">
+              {t("appsPage.workbuddyHelp")}
+            </HelpTip>
+          </span>
+        }
+        visibility={visibilitySwitch("workbuddy")}
+        subRow={workbuddyEditionSubRow}
+      />
+    ) : row.kind === "traeCn" ? (
+      <AppRow
+        key="trae-cn"
+        app="trae-cn"
+        name={<span className="truncate">{APP_DISPLAY_NAME["trae-cn"]}</span>}
+        version={
+          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+            {traeCnStatus?.installed
+              ? (traeCnStatus.version ?? t("appsPage.traeCnInstalled"))
+              : t("appsPage.traeCnNotFound")}
+            <HelpTip title={APP_DISPLAY_NAME["trae-cn"]} align="end">
+              {t("appsPage.traeCnHelpBody")}
+            </HelpTip>
+          </span>
+        }
+        visibility={visibilitySwitch("trae-cn")}
+      />
+    ) : row.kind === "dsh" ? (
+      <DshDesktopRow key="dsh" visibility={visibilitySwitch("dsh")} />
+    ) : row.kind === "desktop" ? (
+      <AppRow
+        key="claude-desktop"
+        app="claude-desktop"
+        name={
+          <span className="truncate">{APP_DISPLAY_NAME["claude-desktop"]}</span>
+        }
+        version={
+          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
+            {desktopStatus?.supported === false
+              ? t("appsPage.desktopUnsupported")
+              : desktopStatus?.configured
+                ? t("appsPage.desktopConnected")
+                : notConnectedLabel(section)}
+            <HelpTip title={APP_DISPLAY_NAME["claude-desktop"]} align="end">
+              {t("appsPage.desktopHelp")}
+            </HelpTip>
+          </span>
+        }
+        visibility={visibilitySwitch("claude-desktop")}
+      />
+    ) : (
+      <ToolRow
+        key={rowKey(row)}
+        tool={row.tool}
+        tools={tools}
+        onUninstall={() => setPendingUninstall(row.tool)}
+        expanded={expanded[row.tool] ?? false}
+        onToggleExpanded={() =>
+          setExpanded((prev) => ({
+            ...prev,
+            [row.tool]: !prev[row.tool],
+          }))
+        }
+        visibility={visibilitySwitch(TOOL_APP_IDS[row.tool])}
+        subRow={
+          row.tool === qoderTool
+            ? qoderEditionSubRow
+            : row.tool === "agy" &&
+                (section !== "installed" || agyDesktopStatus?.installed)
+              ? agyDesktopSubRow
+              : undefined
+        }
+      />
+    );
+
   return (
     <>
       <AppPageHeader
@@ -234,7 +659,7 @@ export function AppsPage() {
           </HelpTip>
         }
         actions={
-          <>
+          <div data-tour="apps-actions" className="flex items-center gap-2">
             <span className="whitespace-nowrap text-caption text-fg-3">
               {lastChecked}
             </span>
@@ -264,7 +689,10 @@ export function AppsPage() {
               variant="neutral"
               size="regular"
               disabled={tools.isLoadingTools || tools.isAnyBusy}
-              onClick={() => void tools.checkForUpdates()}
+              onClick={() => {
+                void tools.checkForUpdates();
+                void refetchAgyDesktopStatus();
+              }}
             >
               <RefreshCw
                 className={cn(
@@ -323,7 +751,7 @@ export function AppsPage() {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </>
+          </div>
         }
       />
 
@@ -338,7 +766,7 @@ export function AppsPage() {
               "mx-px h-8 px-4 text-caption font-medium text-fg-2",
             )}
           >
-            <span>{t("appsPage.columnApp")}</span>
+            <SectionTitle title={sections[0]?.title} />
             <span className="text-end">{t("appsPage.columnVersion")}</span>
             {/* 看不见的「安装 / 升级」按钮只用来量宽：操作列始终留出按钮的位置，
                 版本号加载完或检查到新版本、按钮冒出来时，版本列不会被推开。 */}
@@ -365,78 +793,41 @@ export function AppsPage() {
             <span />
           </div>
 
-          <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
-            {ROWS.map((row) =>
-              row.kind === "desktop" ? (
-                <AppRow
-                  key="claude-desktop"
-                  app="claude-desktop"
-                  name={
-                    <span className="truncate">
-                      {APP_DISPLAY_NAME["claude-desktop"]}
-                    </span>
-                  }
-                  version={
-                    <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-                      {desktopStatus?.supported === false
-                        ? t("appsPage.desktopUnsupported")
-                        : desktopStatus?.configured
-                          ? t("appsPage.desktopConnected")
-                          : t("appsPage.desktopNotConnected")}
-                      <HelpTip
-                        title={APP_DISPLAY_NAME["claude-desktop"]}
-                        align="end"
-                      >
-                        {t("appsPage.desktopHelp")}
-                      </HelpTip>
-                    </span>
-                  }
-                  visibility={visibilitySwitch("claude-desktop")}
-                />
-              ) : row.kind === "dsh" ? (
-                <DshDesktopRow
-                  visibility={visibilitySwitch("deepseek-harness")}
-                />
-              ) : row.kind === "extension" ? (
-                <AppRow
-                  key={row.app}
-                  app={row.app}
-                  name={
-                    <span className="truncate">
-                      {APP_DISPLAY_NAME[row.app]}
-                    </span>
-                  }
-                  version={
-                    <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-                      {traeCnStatus?.installed
-                        ? (traeCnStatus.version ??
-                          t("appsPage.traeCnInstalled"))
-                        : t("appsPage.traeCnNotFound")}
-                      <HelpTip title={APP_DISPLAY_NAME[row.app]} align="end">
-                        {t("appsPage.traeCnHelpBody")}
-                      </HelpTip>
-                    </span>
-                  }
-                  visibility={visibilitySwitch(row.app)}
-                />
+          {sections.map((section, index) => (
+            <section key={section.key} aria-label={section.title}>
+              {index > 0 && (
+                <div className="mx-px mt-4 flex h-8 items-center px-4">
+                  <SectionTitle title={section.title} />
+                </div>
+              )}
+              {section.key === "installed" ? (
+                // 只有已安装的能拖：未安装的排在哪无所谓；首次探测时还不知道装没装，也先不给拖
+                <DndContext
+                  sensors={dragSensors}
+                  modifiers={verticalDragModifiers}
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleDragEnd}
+                >
+                  <SortableContext
+                    items={section.rows.map(rowKey)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
+                      {section.rows.map((row) => (
+                        <SortableAppRow key={rowKey(row)} id={rowKey(row)}>
+                          {renderRow(row, section.key)}
+                        </SortableAppRow>
+                      ))}
+                    </div>
+                  </SortableContext>
+                </DndContext>
               ) : (
-                <ToolRow
-                  key={row.tool}
-                  tool={row.tool}
-                  tools={tools}
-                  onUninstall={() => setPendingUninstall(row.tool)}
-                  expanded={expanded[row.tool] ?? false}
-                  onToggleExpanded={() =>
-                    setExpanded((prev) => ({
-                      ...prev,
-                      [row.tool]: !prev[row.tool],
-                    }))
-                  }
-                  visibility={visibilitySwitch(TOOL_APP_IDS[row.tool])}
-                />
-              ),
-            )}
-          </div>
+                <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
+                  {section.rows.map((row) => renderRow(row, section.key))}
+                </div>
+              )}
+            </section>
+          ))}
         </div>
       </div>
 
@@ -450,7 +841,7 @@ export function AppsPage() {
               {t("settings.oneClickInstallHint")}
             </p>
             <pre className="max-h-[50vh] overflow-auto rounded-control border border-border bg-subtle px-3 py-2.5 font-mono text-caption">
-              {ONE_CLICK_INSTALL_COMMANDS}
+              {installCommandsFor(qoderTool)}
             </pre>
           </div>
           <DialogFooter>
@@ -477,6 +868,7 @@ export function AppsPage() {
         open={showUninstallCommands}
         onOpenChange={setShowUninstallCommands}
         toolVersionByName={tools.toolVersionByName}
+        qoderTool={qoderTool}
       />
 
       {pendingUninstall && (
@@ -505,336 +897,6 @@ export function AppsPage() {
         onCancel={tools.handleCancelUpgrade}
       />
     </>
-  );
-}
-
-function AppRow({
-  app,
-  name,
-  meta,
-  version,
-  action,
-  visibility,
-  menu,
-  footer,
-}: {
-  app: AppId;
-  name: React.ReactNode;
-  meta?: React.ReactNode;
-  version?: React.ReactNode;
-  action?: React.ReactNode;
-  visibility: React.ReactNode;
-  menu?: React.ReactNode;
-  footer?: React.ReactNode;
-}) {
-  return (
-    <div data-tool-row className="px-4 py-3">
-      <div className={cn(APP_ROW_GRID, "min-h-10")}>
-        <div className="flex min-w-0 items-center gap-4">
-          <AppGlyph app={app} size={20} badgeClassName="bg-surface" />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-1.5 text-strong text-fg-1">
-              {name}
-            </div>
-            {meta && (
-              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption text-fg-2">
-                {meta}
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="text-end">{version}</div>
-        <div
-          data-tool-actions
-          className="flex w-max items-center justify-self-end gap-2 [&>button]:shrink-0"
-        >
-          {action}
-        </div>
-        <div className="flex justify-end">{visibility}</div>
-        <div className="flex justify-end">{menu}</div>
-      </div>
-      {footer && <div className="ms-9 mt-2">{footer}</div>}
-    </div>
-  );
-}
-
-function Pill({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="inline-flex h-[18px] shrink-0 items-center rounded-full border border-border-strong px-1.5 text-badge text-fg-2">
-      {children}
-    </span>
-  );
-}
-
-function ToolRow({
-  tool,
-  tools,
-  onUninstall,
-  expanded,
-  onToggleExpanded,
-  visibility,
-}: {
-  tool: ToolName;
-  tools: ReturnType<typeof useToolManagement>;
-  onUninstall: () => void;
-  expanded: boolean;
-  onToggleExpanded: () => void;
-  visibility: React.ReactNode;
-}) {
-  const { t } = useTranslation();
-  const info = tools.toolVersionByName.get(tool);
-  const report: ToolInstallationReport | undefined =
-    tools.installReports?.[tool];
-  const defaultInstall =
-    report?.installs.find((install) => install.is_path_default) ??
-    report?.installs[0];
-  const otherInstalls = (report?.installs.length ?? 0) - 1;
-  // 「诊断安装冲突」的结果优先（升级后会重新诊断），否则用打开页面时探测到的安装分布
-  const installs = tools.toolDiagnostics[tool] ?? report?.installs;
-
-  const isVersionLoading =
-    Boolean(tools.loadingTools[tool]) ||
-    (tools.isLoadingTools && !tools.toolVersionByName.has(tool));
-  const isOutdated = isUpdateAvailable(info?.version, info?.latest_version);
-  const nodeGap = isOutdated ? info?.update_blocked_by_node : null;
-  const broken = Boolean(info?.installed_but_broken);
-  const isBusy = tools.busyTools.has(tool);
-  const busyAction = tools.busyTools.get(tool);
-  const canUninstall = Boolean(info?.version || broken || defaultInstall);
-  const action: Exclude<ToolLifecycleAction, "uninstall"> | null =
-    (busyAction !== "uninstall" ? busyAction : undefined) ??
-    (isVersionLoading || broken
-      ? null
-      : !info?.version
-        ? "install"
-        : isOutdated && !nodeGap
-          ? "update"
-          : null);
-  const sourceLabel = defaultInstall
-    ? SOURCE_LABEL[defaultInstall.source]
-    : undefined;
-  const envBadge =
-    info?.env_type === "wsl" && ENV_BADGE_CONFIG.wsl
-      ? `${t(ENV_BADGE_CONFIG.wsl.labelKey)}${info.wsl_distro ? ` · ${info.wsl_distro}` : ""}`
-      : null;
-
-  const version = isVersionLoading ? (
-    <span
-      role="status"
-      aria-label={t("common.loading")}
-      className="inline-flex justify-end"
-    >
-      <Loader2 className="h-4 w-4 animate-spin text-fg-3" />
-    </span>
-  ) : info?.version ? (
-    <div>
-      <div className="font-mono text-body font-medium tabular-nums text-fg-1">
-        {info.version}
-      </div>
-      {isOutdated && info.latest_version && (
-        <div className="text-caption text-fg-2">
-          {t("appsPage.newVersion", { version: info.latest_version })}
-        </div>
-      )}
-    </div>
-  ) : broken ? (
-    <span className="inline-flex items-center gap-1 text-caption font-medium text-warning-text">
-      <AlertTriangle className="h-3.5 w-3.5" />
-      {t("appsPage.notRunnable")}
-    </span>
-  ) : (
-    <span className="text-caption text-fg-2">{t("common.notInstalled")}</span>
-  );
-
-  const actionButton = action ? (
-    <Button
-      variant="neutral"
-      size="compact"
-      onClick={() => void tools.handleRunToolAction([tool], action)}
-      disabled={isVersionLoading || isBusy}
-      aria-busy={isBusy}
-    >
-      {isBusy && busyAction !== "uninstall" ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : action === "install" ? (
-        <Download className="h-3.5 w-3.5" />
-      ) : (
-        <ArrowUpCircle className="h-3.5 w-3.5" />
-      )}
-      {action === "install"
-        ? t("settings.toolInstall")
-        : t("settings.toolUpdate")}
-    </Button>
-  ) : null;
-
-  const installHint = t(`appsPage.installHint.${tool}`, { defaultValue: "" });
-  const meta = defaultInstall ? (
-    <>
-      <span className="min-w-0 truncate font-mono" title={defaultInstall.path}>
-        {defaultInstall.path}
-      </span>
-      {otherInstalls > 0 && (
-        <button
-          type="button"
-          onClick={onToggleExpanded}
-          aria-expanded={expanded}
-          className="inline-flex shrink-0 items-center gap-0.5 font-medium text-warning-text hover:underline"
-        >
-          {t("appsPage.otherInstalls", { count: otherInstalls })}
-          <ChevronDown
-            className={cn(
-              "h-3 w-3 transition-transform",
-              expanded && "rotate-180",
-            )}
-          />
-        </button>
-      )}
-    </>
-  ) : !info?.version && !isVersionLoading ? (
-    <span className="truncate" title={installHint}>
-      {installHint}
-    </span>
-  ) : null;
-
-  const wslControls =
-    info?.env_type === "wsl" ? (
-      <div className="flex items-center gap-2 text-caption text-fg-2">
-        <span>Shell</span>
-        <Select
-          value={tools.wslShellByTool[tool]?.wslShell || "auto"}
-          onValueChange={(value) =>
-            void tools.handleToolShellChange(tool, value)
-          }
-          disabled={isVersionLoading || isBusy}
-        >
-          <SelectTrigger className="h-7 w-[82px] text-caption">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">{t("common.auto")}</SelectItem>
-            {WSL_SHELL_OPTIONS.map((shell) => (
-              <SelectItem key={shell} value={shell}>
-                {shell}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <span>{t("appsPage.wslFlag")}</span>
-        <Select
-          value={tools.wslShellByTool[tool]?.wslShellFlag || "auto"}
-          onValueChange={(value) =>
-            void tools.handleToolShellFlagChange(tool, value)
-          }
-          disabled={isVersionLoading || isBusy}
-        >
-          <SelectTrigger className="h-7 w-[82px] text-caption">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">{t("common.auto")}</SelectItem>
-            {WSL_SHELL_FLAG_OPTIONS.map((flag) => (
-              <SelectItem key={flag} value={flag}>
-                {flag}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    ) : null;
-
-  const errorLine =
-    !isVersionLoading && !info?.version && info?.error ? (
-      <ToolErrorMessage message={info.error} />
-    ) : null;
-
-  const nodeLine =
-    !isVersionLoading && nodeGap ? (
-      <p className="flex items-start gap-1 text-caption text-warning-text">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        {t("appsPage.updateNeedsNode", {
-          version: info?.latest_version,
-          required: nodeGap.required,
-          current: nodeGap.current,
-        })}
-      </p>
-    ) : null;
-
-  const conflictList =
-    expanded && installs && installs.length > 1 ? (
-      <div className="space-y-1.5 rounded-control bg-warning-soft p-2.5">
-        <div className="text-caption font-medium text-warning-text">
-          {t("appsPage.installsFound", { count: installs.length })}
-        </div>
-        <ul className="space-y-1">
-          {installs.map((install) => (
-            <li key={install.path}>
-              <ToolInstallRow inst={install} />
-            </li>
-          ))}
-        </ul>
-      </div>
-    ) : null;
-
-  const footer =
-    wslControls || errorLine || nodeLine || conflictList ? (
-      <div className="space-y-2">
-        {errorLine}
-        {nodeLine}
-        {wslControls}
-        {conflictList}
-      </div>
-    ) : undefined;
-
-  return (
-    <AppRow
-      app={TOOL_APP_IDS[tool]}
-      name={
-        <>
-          <span className="truncate">{toolDisplayName(tool)}</span>
-          {sourceLabel && <Pill>{sourceLabel}</Pill>}
-          {envBadge && <Pill>{envBadge}</Pill>}
-        </>
-      }
-      meta={meta}
-      version={version}
-      action={actionButton}
-      visibility={visibility}
-      menu={
-        (canUninstall || busyAction === "uninstall") && (
-          <DropdownMenu>
-            <HoverTip content={t("common.more")}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="quiet"
-                  size="icon-compact"
-                  aria-label={t("appPage.moreActions", {
-                    name: toolDisplayName(tool),
-                  })}
-                  disabled={isVersionLoading || isBusy}
-                  aria-busy={busyAction === "uninstall"}
-                >
-                  {busyAction === "uninstall" ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
-                  )}
-                </Button>
-              </DropdownMenuTrigger>
-            </HoverTip>
-            <DropdownMenuContent align="end" className="min-w-[160px]">
-              <DropdownMenuItem
-                onSelect={onUninstall}
-                className="text-danger-text focus:text-danger-text"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t("settings.toolUninstall")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )
-      }
-      footer={footer}
-    />
   );
 }
 
@@ -902,10 +964,10 @@ function DshDesktopRow({ visibility }: { visibility: React.ReactNode }) {
   return (
     <>
       <AppRow
-        app="deepseek-harness"
+        app="dsh"
         name={
           <span className="truncate">
-            {APP_DISPLAY_NAME["deepseek-harness"]}
+            {APP_DISPLAY_NAME.dsh}
           </span>
         }
         meta={
@@ -920,7 +982,7 @@ function DshDesktopRow({ visibility }: { visibility: React.ReactNode }) {
               : status?.installed
                 ? (status.version ?? t("appsPage.dshInstalled"))
                 : t("appsPage.dshNotInstalled")}
-            <HelpTip title={APP_DISPLAY_NAME["deepseek-harness"]} align="end">
+            <HelpTip title={APP_DISPLAY_NAME.dsh} align="end">
               {t("appsPage.dshHelpBody")}
             </HelpTip>
           </span>
@@ -1006,15 +1068,494 @@ function DshDesktopRow({ visibility }: { visibility: React.ReactNode }) {
           </DropdownMenu>
         }
       />
-      <ConfirmDialog
-        isOpen={uninstallOpen}
+      <V7ConfirmDialog
+        open={uninstallOpen}
         title={t("appsPage.dshUninstallTitle")}
-        message={t("appsPage.dshUninstallBody")}
-        confirmText={t("settings.toolUninstall")}
+        body={t("appsPage.dshUninstallBody")}
+        confirmLabel={t("settings.toolUninstall")}
         pending={busy === "uninstall"}
         onConfirm={() => void runUninstall()}
         onCancel={() => setUninstallOpen(false)}
       />
     </>
+  );
+}
+
+function AppRow({
+  app,
+  badge,
+  name,
+  meta,
+  version,
+  action,
+  visibility,
+  menu,
+  footer,
+  subRow,
+}: {
+  app: AppId;
+  badge?: AppGlyphBadge;
+  name: React.ReactNode;
+  meta?: React.ReactNode;
+  version?: React.ReactNode;
+  action?: React.ReactNode;
+  visibility: React.ReactNode;
+  menu?: React.ReactNode;
+  footer?: React.ReactNode;
+  subRow?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const dragHandle = useContext(DragHandleContext);
+  return (
+    <div
+      data-tool-row={app}
+      data-tour="apps-row"
+      className="group relative px-4 py-3"
+    >
+      {dragHandle && (
+        // 放在行首的内边距里，不占列宽，表头和各列照旧对齐
+        <button
+          type="button"
+          className={cn(
+            "absolute start-0 top-3 flex h-10 w-4 cursor-grab items-center justify-center text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing",
+            dragHandle.isDragging && "cursor-grabbing opacity-100",
+          )}
+          aria-label={t("appsPage.dragHandle", { name: APP_DISPLAY_NAME[app] })}
+          {...dragHandle.attributes}
+          {...dragHandle.listeners}
+        >
+          <GripVertical className="h-4 w-4" />
+        </button>
+      )}
+      <div className={cn(APP_ROW_GRID, "min-h-10")}>
+        <div className="flex min-w-0 items-center gap-4">
+          <AppGlyph
+            app={app}
+            size={20}
+            badge={badge}
+            badgeClassName="bg-surface"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5 text-strong text-fg-1">
+              {name}
+            </div>
+            {meta && (
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption text-fg-2">
+                {meta}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="text-end">{version}</div>
+        <div
+          data-tool-actions
+          className="flex w-max items-center justify-self-end gap-2 [&>button]:shrink-0"
+        >
+          {action}
+        </div>
+        <div className="flex justify-end">{visibility}</div>
+        <div className="flex justify-end">{menu}</div>
+      </div>
+      {footer && <div className="ms-9 mt-2">{footer}</div>}
+      {subRow}
+    </div>
+  );
+}
+
+function Pill({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="inline-flex h-[18px] shrink-0 items-center rounded-full border border-border-strong px-1.5 text-badge text-fg-2">
+      {children}
+    </span>
+  );
+}
+
+function ToolRow({
+  tool,
+  tools,
+  onUninstall,
+  expanded,
+  onToggleExpanded,
+  visibility,
+  subRow,
+}: {
+  tool: ToolName;
+  tools: ReturnType<typeof useToolManagement>;
+  onUninstall: () => void;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  visibility: React.ReactNode;
+  subRow?: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const info = tools.toolVersionByName.get(tool);
+  const report: ToolInstallationOverview | undefined =
+    tools.installReports?.[tool];
+  const defaultInstall =
+    report?.installs.find((install) => install.is_path_default) ??
+    report?.installs[0];
+  const otherInstalls = (report?.installs.length ?? 0) - 1;
+  // 「诊断安装冲突」的结果优先（升级后会重新诊断），否则用打开页面时探测到的安装分布
+  const installs = tools.toolDiagnostics[tool] ?? report?.installs;
+
+  const isVersionLoading =
+    Boolean(tools.loadingTools[tool]) ||
+    (tools.isLoadingTools && !tools.toolVersionByName.has(tool));
+  const isOutdated = isUpdateAvailable(info?.version, info?.latest_version);
+  const nodeGap = isOutdated ? info?.update_blocked_by_node : null;
+  // OpenCode Desktop 自带的命令行随 Desktop 更新，这里不给升级，只说明一句
+  const desktopManaged = isDesktopManagedTool(tool, tools.installReports);
+  const broken = Boolean(info?.installed_but_broken);
+  const isBusy = tools.busyTools.has(tool);
+  const busyAction = tools.busyTools.get(tool);
+  const canUninstall = isToolPresent(info, report);
+  // 安装报告只枚举本机路径，不能据此判断 WSL 中是否已安装。
+  const hasLocalInstall = Boolean(defaultInstall) && info?.env_type !== "wsl";
+  const action: Exclude<ToolLifecycleAction, "uninstall"> | null =
+    (busyAction !== "uninstall" ? busyAction : undefined) ??
+    (isVersionLoading || broken || (!info?.version && hasLocalInstall)
+      ? null
+      : !info?.version
+        ? "install"
+        : isOutdated && !nodeGap && !desktopManaged
+          ? "update"
+          : null);
+  const sourceLabel = defaultInstall
+    ? SOURCE_LABEL[defaultInstall.source]
+    : undefined;
+  const envBadge =
+    info?.env_type === "wsl" && ENV_BADGE_CONFIG.wsl
+      ? `${t(ENV_BADGE_CONFIG.wsl.labelKey)}${info.wsl_distro ? ` · ${info.wsl_distro}` : ""}`
+      : null;
+
+  const version = isVersionLoading ? (
+    <span
+      role="status"
+      aria-label={t("common.loading")}
+      className="inline-flex justify-end"
+    >
+      <Loader2 className="h-4 w-4 animate-spin text-fg-3" />
+    </span>
+  ) : info?.version ? (
+    <div>
+      <div className="font-mono text-body font-medium tabular-nums text-fg-1">
+        {info.version}
+      </div>
+      {isOutdated && info.latest_version && (
+        <div className="text-caption text-fg-2">
+          {t("appsPage.newVersion", { version: info.latest_version })}
+        </div>
+      )}
+    </div>
+  ) : broken ? (
+    <span className="inline-flex items-center gap-1 text-caption font-medium text-warning-text">
+      <AlertTriangle className="h-3.5 w-3.5" />
+      {t("appsPage.notRunnable")}
+    </span>
+  ) : (
+    <span className="text-caption text-fg-2">{t("appsPage.notDetected")}</span>
+  );
+
+  const actionButton = action ? (
+    <Button
+      variant="neutral"
+      size="compact"
+      onClick={() => void tools.handleRunToolAction([tool], action)}
+      disabled={isVersionLoading || isBusy}
+      aria-busy={isBusy}
+    >
+      {isBusy && busyAction !== "uninstall" ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : action === "install" ? (
+        <Download className="h-3.5 w-3.5" />
+      ) : (
+        <ArrowUpCircle className="h-3.5 w-3.5" />
+      )}
+      {action === "install"
+        ? t("settings.toolInstall")
+        : t("settings.toolUpdate")}
+    </Button>
+  ) : null;
+
+  const installHint = t(`appsPage.installHint.${tool}`, { defaultValue: "" });
+  // 执行期间副行换成进度：排队中，或已用时间 + 命令最新一行输出
+  const progress = isBusy ? tools.toolProgress.get(tool) : undefined;
+  const progressMeta =
+    progress?.stage === "queued" ? (
+      <span className="truncate">{t("appsPage.toolQueued")}</span>
+    ) : progress?.stage === "running" ? (
+      <>
+        <ElapsedTime since={progress.startedAt} />
+        {progress.line && (
+          <span className="min-w-0 truncate font-mono" title={progress.line}>
+            {progress.line}
+          </span>
+        )}
+      </>
+    ) : null;
+  const meta = progressMeta ? (
+    progressMeta
+  ) : defaultInstall ? (
+    <>
+      <span className="min-w-0 truncate font-mono" title={defaultInstall.path}>
+        {defaultInstall.path}
+      </span>
+      {otherInstalls > 0 && (
+        <button
+          type="button"
+          onClick={onToggleExpanded}
+          aria-expanded={expanded}
+          className="inline-flex shrink-0 items-center gap-0.5 font-medium text-warning-text hover:underline"
+        >
+          {t("appsPage.otherInstalls", { count: otherInstalls })}
+          <ChevronDown
+            className={cn(
+              "h-3 w-3 transition-transform",
+              expanded && "rotate-180",
+            )}
+          />
+        </button>
+      )}
+    </>
+  ) : !info?.version && !isVersionLoading ? (
+    <span className="truncate" title={installHint}>
+      {installHint}
+    </span>
+  ) : null;
+
+  const wslControls =
+    info?.env_type === "wsl" || report?.is_wsl === true ? (
+      <div className="flex items-center gap-2 text-caption text-fg-2">
+        <span>Shell</span>
+        <Select
+          value={tools.wslShellByTool[tool]?.wslShell || "auto"}
+          onValueChange={(value) =>
+            void tools.handleToolShellChange(tool, value)
+          }
+          disabled={isVersionLoading || isBusy}
+        >
+          <SelectTrigger className="h-7 w-[82px] text-caption">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="auto">{t("common.auto")}</SelectItem>
+            {WSL_SHELL_OPTIONS.map((shell) => (
+              <SelectItem key={shell} value={shell}>
+                {shell}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span>{t("appsPage.wslFlag")}</span>
+        <Select
+          value={tools.wslShellByTool[tool]?.wslShellFlag || "auto"}
+          onValueChange={(value) =>
+            void tools.handleToolShellFlagChange(tool, value)
+          }
+          disabled={isVersionLoading || isBusy}
+        >
+          <SelectTrigger className="h-7 w-[82px] text-caption">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="auto">{t("common.auto")}</SelectItem>
+            {WSL_SHELL_FLAG_OPTIONS.map((flag) => (
+              <SelectItem key={flag} value={flag}>
+                {flag}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+    ) : null;
+
+  const errorLine =
+    !isVersionLoading && !info?.version && info?.error ? (
+      <ToolErrorMessage message={info.error} />
+    ) : null;
+
+  const nodeLine =
+    !isVersionLoading && nodeGap ? (
+      <p className="flex items-start gap-1 text-caption text-warning-text">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        {t("appsPage.updateNeedsNode", {
+          version: info?.latest_version,
+          required: nodeGap.required,
+          current: nodeGap.current,
+        })}
+      </p>
+    ) : null;
+
+  const desktopLine =
+    !isVersionLoading && isOutdated && desktopManaged ? (
+      <p className="flex items-start gap-1 text-caption text-fg-2">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        {t("settings.toolUpgradeDesktopManagedDetail")}
+      </p>
+    ) : null;
+
+  const conflictList =
+    expanded && installs && installs.length > 1 ? (
+      <div className="space-y-1.5 rounded-control bg-warning-soft p-2.5">
+        <div className="text-caption font-medium text-warning-text">
+          {t("appsPage.installsFound", { count: installs.length })}
+        </div>
+        <ul className="space-y-1">
+          {installs.map((install) => (
+            <li key={install.path}>
+              <ToolInstallRow inst={install} />
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+
+  const footer =
+    wslControls || errorLine || nodeLine || desktopLine || conflictList ? (
+      <div className="space-y-2">
+        {errorLine}
+        {nodeLine}
+        {desktopLine}
+        {wslControls}
+        {conflictList}
+      </div>
+    ) : undefined;
+
+  return (
+    <AppRow
+      app={TOOL_APP_IDS[tool]}
+      badge={tool === "agy" ? "terminal" : undefined}
+      name={
+        <>
+          <span className="truncate">{toolDisplayName(tool)}</span>
+          {sourceLabel && <Pill>{sourceLabel}</Pill>}
+          {envBadge && <Pill>{envBadge}</Pill>}
+        </>
+      }
+      meta={meta}
+      version={version}
+      action={
+        <>
+          {!info?.version && !isBusy && (
+            // 只放图标：整列都要给它留宽，带文字时窄窗口里应用名称只剩一个字母
+            <HoverTip content={t("common.retry")}>
+              <Button
+                variant="neutral"
+                size="icon-compact"
+                onClick={() => void tools.retryToolDetection(tool)}
+                disabled={isVersionLoading}
+                aria-label={t("common.retry")}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+            </HoverTip>
+          )}
+          {actionButton}
+        </>
+      }
+      visibility={visibility}
+      menu={
+        (canUninstall || busyAction === "uninstall") && (
+          <DropdownMenu>
+            <HoverTip content={t("common.more")}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="quiet"
+                  size="icon-compact"
+                  aria-label={t("appPage.moreActions", {
+                    name: toolDisplayName(tool),
+                  })}
+                  disabled={isVersionLoading || isBusy}
+                  aria-busy={busyAction === "uninstall"}
+                >
+                  {busyAction === "uninstall" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
+                  )}
+                </Button>
+              </DropdownMenuTrigger>
+            </HoverTip>
+            <DropdownMenuContent align="end" className="min-w-[160px]">
+              <DropdownMenuItem
+                onSelect={onUninstall}
+                className="text-danger-text focus:text-danger-text"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t("settings.toolUninstall")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )
+      }
+      footer={footer}
+      subRow={subRow}
+    />
+  );
+}
+
+function formatElapsed(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
+}
+
+function ElapsedTime({ since }: { since: number }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <span className="shrink-0 tabular-nums">
+      {t("appsPage.toolElapsed", { time: formatElapsed(now - since) })}
+    </span>
+  );
+}
+
+function SortableAppRow({
+  id,
+  children,
+}: {
+  id: AppId;
+  children: React.ReactNode;
+}) {
+  const {
+    setNodeRef,
+    attributes,
+    listeners,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id });
+  const style: CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+    position: "relative",
+    zIndex: isDragging ? 10 : undefined,
+  };
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={cn(isDragging && "bg-surface shadow-v7-md")}
+    >
+      <DragHandleContext.Provider value={{ attributes, listeners, isDragging }}>
+        {children}
+      </DragHandleContext.Provider>
+    </div>
+  );
+}
+
+function SectionTitle({ title }: { title?: string }) {
+  return (
+    <h2 className="m-0 truncate text-caption font-semibold text-fg-2">
+      {title}
+    </h2>
   );
 }

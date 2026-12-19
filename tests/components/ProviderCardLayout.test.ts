@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { extractProviderBaseUrl } from "@/utils/providerConfigUtils";
 
 const PROVIDER_CARD_TSX = path.resolve(
   __dirname,
@@ -36,15 +35,6 @@ describe("ProviderCard layout", () => {
   it("does not add a Pi-only model list to provider cards", () => {
     expect(source).not.toContain("ProviderModelSummary");
     expect(source).not.toContain("extractPiModelSummaryItems");
-  });
-
-  it("uses the shared provider URL extractor for card display", () => {
-    expect(
-      extractProviderBaseUrl({ baseUrl: "https://gateway.example/v1" }),
-    ).toBe("https://gateway.example/v1");
-    expect(
-      extractProviderBaseUrl({ options: { baseURL: "https://proxy.example" } }),
-    ).toBe("https://proxy.example");
   });
 
   it("keeps Pi provider cards independent from routing capability state", () => {

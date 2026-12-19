@@ -1,17 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FormProvider, useForm } from "react-hook-form";
-import { Loader2 } from "lucide-react";
+import { Loader2, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { DeepSeekHarnessFormFields } from "@/components/providers/forms/DeepSeekHarnessFormFields";
-import {
-  findDshReasoningIssue,
-  withDshRowKeys,
-  type DshModel,
-} from "@/components/providers/forms/helpers/deepseekHarnessFormUtils";
 import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
 
@@ -24,12 +17,24 @@ interface CustomProviderDialogProps {
   onConfirm: (provider: Provider) => void;
 }
 
-const CUSTOM_API_OPTIONS = ["openai-completions"] as const;
+/** 自定义应用里的一个模型条目：只是一条 id/名称，外加可选的窗口大小。 */
+interface DshModel {
+  rowKey: string;
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  reasoningEfforts?: unknown;
+}
+
+/** 表单行键：只在渲染时用来稳定 React 的 key，保存前会被剥掉。 */
+function withRowKeys(models: Omit<DshModel, "rowKey">[]): DshModel[] {
+  return models.map((model, index) => ({ ...model, rowKey: `model-${index}` }));
+}
 
 function readModels(provider?: Provider | null): DshModel[] {
   const raw = provider?.settingsConfig?.models;
   if (!Array.isArray(raw)) return [];
-  return withDshRowKeys(
+  return withRowKeys(
     raw
       .map((item) => {
         if (typeof item === "string") return { id: item, name: "" };
@@ -55,6 +60,112 @@ function readString(settings: unknown, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
+/** DSH 原生支持的思考等级，由弱到强；模型级 reasoningEfforts 只认这七档。 */
+const REASONING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+type ReasoningIssue =
+  | { kind: "valueRequired"; level: string }
+  | { kind: "needsLevel" }
+  | { kind: "unknownLevel"; level: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * 校验模型声明的推理等级表。缺省（继承模型目录）与 `false`（声明非推理模型）
+ * 都合法；其余必须是「档位 → API 参数值」的对象：每个档位都有非空参数值
+ * （只有 off 允许 null）、至少声明一个非 off 档位、档位名属于原生七档。
+ *
+ * 非法档位表要显式拦下而不是静默洗掉 —— 否则「打开编辑再保存」会悄悄改写
+ * 用户落盘的配置。
+ */
+function reasoningIssue(value: unknown): ReasoningIssue | undefined {
+  if (value === undefined || value === false) return undefined;
+  if (!isPlainObject(value)) return { kind: "needsLevel" };
+  const entries = Object.entries(value);
+  if (entries.length === 0) return { kind: "needsLevel" };
+
+  for (const [level, wire] of entries) {
+    const valid =
+      (typeof wire === "string" && wire.trim().length > 0) ||
+      (wire === null && level === "off");
+    if (!valid) return { kind: "valueRequired", level };
+  }
+
+  for (const [level] of entries) {
+    if (!(REASONING_LEVELS as readonly string[]).includes(level)) {
+      return { kind: "unknownLevel", level };
+    }
+  }
+
+  if (!entries.some(([level]) => level !== "off")) {
+    return { kind: "needsLevel" };
+  }
+  return undefined;
+}
+
+/** 模型行编辑器：每行一个模型 ID，可增删。 */
+function ModelRowsEditor({
+  models,
+  onChange,
+}: {
+  models: DshModel[];
+  onChange: (models: DshModel[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-2">
+      {models.map((model, index) => (
+        <div key={model.rowKey} className="flex items-center gap-2">
+          <Input
+            value={model.id}
+            placeholder={t("customApps.dialog.modelIdPlaceholder", {
+              defaultValue: "模型 ID",
+            })}
+            onChange={(event) => {
+              const next = [...models];
+              next[index] = { ...model, id: event.target.value };
+              onChange(next);
+            }}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("common.delete")}
+            onClick={() => onChange(models.filter((_, i) => i !== index))}
+          >
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
+      ))}
+      <Button
+        type="button"
+        variant="neutral"
+        size="compact"
+        onClick={() =>
+          onChange([
+            ...models,
+            { rowKey: `model-new-${models.length}`, id: "", name: "" },
+          ])
+        }
+      >
+        <Plus className="h-3.5 w-3.5" />
+        {t("customApps.dialog.addModel", { defaultValue: "添加模型" })}
+      </Button>
+    </div>
+  );
+}
+
 export function CustomProviderDialog({
   isOpen,
   appName,
@@ -64,7 +175,6 @@ export function CustomProviderDialog({
   onConfirm,
 }: CustomProviderDialogProps) {
   const { t } = useTranslation();
-  const form = useForm();
   const [id, setId] = useState("");
   const [idManuallyEdited, setIdManuallyEdited] = useState(false);
   const [displayName, setDisplayName] = useState("");
@@ -122,21 +232,18 @@ export function CustomProviderDialog({
 
   const submit = () => {
     if (!canSubmit) return;
-    const reasoningIssue = findDshReasoningIssue(validModels);
-    if (reasoningIssue) {
-      const { issue } = reasoningIssue;
+    for (const model of validModels) {
+      const issue = reasoningIssue(model.reasoningEfforts);
+      if (!issue) continue;
       const reason =
         issue.kind === "needsLevel"
-          ? t("dshReasoning.needsLevel", {
-              defaultValue:
-                "Add at least one level other than Off; turn reasoning off if the model should not think.",
-            })
+          ? t("dshReasoning.needsLevel")
           : issue.kind === "valueRequired"
             ? t("dshReasoning.valueRequired", { level: issue.level })
             : t("dshReasoning.unknownLevel", { level: issue.level });
       toast.error(
-        t("deepseekHarness.reasoningInvalid", {
-          model: reasoningIssue.modelId || t("deepseekHarness.unnamedModel"),
+        t("customApps.dialog.reasoningInvalid", {
+          model: model.id.trim(),
           reason,
         }),
       );
@@ -233,39 +340,50 @@ export function CustomProviderDialog({
             disabled={Boolean(provider)}
           />
         </div>
-        <FormProvider {...form}>
-          <DeepSeekHarnessFormFields
-            isOfficial={false}
-            displayName={displayName}
-            onDisplayNameChange={setDisplayName}
-            maxTokens={maxTokens}
-            onMaxTokensChange={setMaxTokens}
-            apiKey={apiKey}
-            onApiKeyChange={setApiKey}
-            apiKeyEnv={apiKeyEnv}
-            onApiKeyEnvChange={setApiKeyEnv}
-            category="custom"
-            shouldShowApiKeyLink={false}
-            websiteUrl=""
-            baseUrl={baseURL}
-            onBaseUrlChange={setBaseURL}
-            api={api}
-            onApiChange={setApi}
-            apiOptions={CUSTOM_API_OPTIONS}
-            models={models}
-            onModelsChange={(next) => {
-              setModels(next);
-              if (!next.some((model) => model.id.trim() === defaultModel)) {
-                setDefaultModel(
-                  next.find((model) => model.id.trim())?.id ?? "",
-                );
-              }
-            }}
-            defaultModel={defaultModel}
-            onDefaultModelChange={setDefaultModel}
-            isDefaultModelApplicable={false}
+        <div className="space-y-2">
+          <Label htmlFor="custom-provider-name">{t("provider.name")}</Label>
+          <Input
+            id="custom-provider-name"
+            value={displayName}
+            placeholder={t("provider.namePlaceholder")}
+            onChange={(event) => setDisplayName(event.target.value)}
           />
-        </FormProvider>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="custom-provider-base-url">
+            {t("provider.baseUrl")}
+          </Label>
+          <Input
+            id="custom-provider-base-url"
+            value={baseURL}
+            placeholder="https://api.example.com/v1"
+            onChange={(event) => setBaseURL(event.target.value)}
+          />
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="custom-provider-api-key">
+            {t("provider.apiKey")}
+          </Label>
+          <Input
+            id="custom-provider-api-key"
+            value={apiKey}
+            type="password"
+            autoComplete="off"
+            onChange={(event) => setApiKey(event.target.value)}
+          />
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="custom-provider-models">
+            {t("customApps.dialog.modelsLabel", {
+              defaultValue: "模型 ID（每行一个，第一个为默认）",
+            })}
+          </Label>
+          <ModelRowsEditor models={models} onChange={setModels} />
+        </div>
+
         <p className="text-xs text-fg-3">
           {t("customApps.dialog.routingNote")}
         </p>

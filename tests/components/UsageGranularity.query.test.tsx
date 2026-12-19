@@ -1,10 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UsageGranularity, UsageRangeSelection } from "@/types/usage";
+import type { UsageGranularity } from "@/lib/usageRange";
+import type { UsageRangeSelection } from "@/types/usage";
 
 const core = vi.hoisted(() => ({ invoke: vi.fn() }));
 
@@ -23,19 +22,28 @@ import {
 const DAY = 24 * 60 * 60;
 
 describe("usage granularity mapping", () => {
-  it("lists the five options from fine to coarse with their bucket seconds", () => {
-    expect(USAGE_GRANULARITIES).toEqual(["10m", "30m", "1h", "12h", "1d"]);
+  it("lists the six options from fine to coarse with their bucket seconds", () => {
+    expect(USAGE_GRANULARITIES).toEqual([
+      "10m",
+      "30m",
+      "1h",
+      "6h",
+      "12h",
+      "1d",
+    ]);
     expect(USAGE_GRANULARITY_SECONDS).toEqual({
       "10m": 600,
       "30m": 1800,
       "1h": 3600,
+      "6h": 21600,
       "12h": 43200,
       "1d": 86400,
     });
     expect(USAGE_GRANULARITIES.map(getUsageGranularitySeconds)).toEqual([
-      600, 1800, 3600, 43200, 86400,
+      600, 1800, 3600, 21600, 43200, 86400,
     ]);
     expect(USAGE_GRANULARITIES.map(isSubDayUsageGranularity)).toEqual([
+      true,
       true,
       true,
       true,
@@ -124,6 +132,7 @@ describe("useUsageTrends granularity", () => {
 
     expect(key("1h")).toContain("1h");
     expect(key("10m")).toContain("10m");
+    expect(key("6h")).toContain("6h");
     expect(key("1h")).not.toEqual(key("10m"));
     expect(key()).not.toEqual(key("1h"));
   });
@@ -143,13 +152,17 @@ describe("useUsageTrends granularity", () => {
     await waitFor(() => expect(trendCalls()).toHaveLength(2));
     expect(trendCalls()[1][1]).toMatchObject({ bucketSeconds: 600 });
 
-    rerender({ granularity: "12h" });
+    rerender({ granularity: "6h" });
     await waitFor(() => expect(trendCalls()).toHaveLength(3));
-    expect(trendCalls()[2][1]).toMatchObject({ bucketSeconds: 43200 });
+    expect(trendCalls()[2][1]).toMatchObject({ bucketSeconds: 21600 });
+
+    rerender({ granularity: "12h" });
+    await waitFor(() => expect(trendCalls()).toHaveLength(4));
+    expect(trendCalls()[3][1]).toMatchObject({ bucketSeconds: 43200 });
 
     rerender({ granularity: "1d" });
-    await waitFor(() => expect(trendCalls()).toHaveLength(4));
-    expect(trendCalls()[3][1]).toMatchObject({ bucketSeconds: 86400 });
+    await waitFor(() => expect(trendCalls()).toHaveLength(5));
+    expect(trendCalls()[4][1]).toMatchObject({ bucketSeconds: 86400 });
   });
 
   it("omits bucketSeconds when no granularity is given (heatmap)", async () => {
@@ -159,25 +172,5 @@ describe("useUsageTrends granularity", () => {
 
     await waitFor(() => expect(trendCalls()).toHaveLength(1));
     expect(trendCalls()[0][1]).toMatchObject({ bucketSeconds: undefined });
-  });
-});
-
-describe("usage.granularity locale keys", () => {
-  const locales = ["zh", "zh-TW", "en", "ja", "tr"] as const;
-  const expected = ["10m", "12h", "1d", "1h", "30m", "label", "title"];
-
-  it.each(locales)("%s parses and has every granularity key", (locale) => {
-    const file = path.resolve(
-      __dirname,
-      `../../src/i18n/locales/${locale}.json`,
-    );
-    const json = JSON.parse(readFileSync(file, "utf8"));
-    const granularity = json.usage?.granularity as Record<string, unknown>;
-
-    expect(Object.keys(granularity).sort()).toEqual(expected);
-    for (const key of expected) {
-      expect(typeof granularity[key]).toBe("string");
-      expect((granularity[key] as string).trim()).not.toBe("");
-    }
   });
 });

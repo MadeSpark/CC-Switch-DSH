@@ -24,6 +24,14 @@ use crate::store::AppState;
 /// 客户端没有声明协议版本时使用的默认值
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// 预设 MCP 的固定 id
+const PRESET_MCP_ID: &str = "ccs-mcp-manager";
+
+/// 是否是预设条目（该条目由 CC Switch 自己维护，工具接口不得改动）
+fn is_preset_id(id: &str) -> bool {
+    id == PRESET_MCP_ID
+}
+
 /// 预设 MCP 受保护的统一提示
 const PRESET_LOCKED: &str =
     "预设 MCP（ccs-mcp-manager）由 CC Switch 内置维护，不能通过此接口修改或删除";
@@ -45,10 +53,6 @@ pub fn run() -> i32 {
         }
     };
 
-    // 图形界面可能同时开着，给并发写留出等待窗口。
-    if let Err(err) = db.set_busy_timeout(5000) {
-        eprintln!("[ccs-mcp-control] 设置 SQLite 忙等待超时失败: {err}");
-    }
 
     let state = AppState::new(db);
     serve(&state, io::stdin().lock(), io::stdout().lock())
@@ -262,7 +266,7 @@ fn tool_get(state: &AppState, args: &Value) -> Result<Value, String> {
 
 fn tool_add(state: &AppState, args: &Value) -> Result<Value, String> {
     let id = required_str(args, "id")?;
-    if McpService::is_builtin_id(&id) {
+    if is_preset_id(&id) {
         return Err(PRESET_LOCKED.to_string());
     }
     if load_all(state)?.contains_key(&id) {
@@ -277,7 +281,7 @@ fn tool_add(state: &AppState, args: &Value) -> Result<Value, String> {
     let spec = args
         .get("server")
         .ok_or_else(|| "缺少 server 字段（MCP 连接定义对象）".to_string())?;
-    crate::mcp::validate_server_spec(spec).map_err(|err| err.to_string())?;
+    crate::mcp::validation::validate_server_spec(spec).map_err(|err| err.to_string())?;
 
     let mut apps = McpApps::default();
     match args.get("apps") {
@@ -317,7 +321,7 @@ fn tool_add(state: &AppState, args: &Value) -> Result<Value, String> {
 
 fn tool_update(state: &AppState, args: &Value) -> Result<Value, String> {
     let id = required_str(args, "id")?;
-    if McpService::is_builtin_id(&id) {
+    if is_preset_id(&id) {
         return Err(PRESET_LOCKED.to_string());
     }
     let mut server = load_one(state, &id)?;
@@ -329,7 +333,7 @@ fn tool_update(state: &AppState, args: &Value) -> Result<Value, String> {
             .to_string();
     }
     if let Some(value) = args.get("server") {
-        crate::mcp::validate_server_spec(value).map_err(|err| err.to_string())?;
+        crate::mcp::validation::validate_server_spec(value).map_err(|err| err.to_string())?;
         server.server = value.clone();
     }
     if let Some(value) = args.get("apps") {
@@ -368,7 +372,7 @@ fn tool_update(state: &AppState, args: &Value) -> Result<Value, String> {
 
 fn tool_set_apps(state: &AppState, args: &Value) -> Result<Value, String> {
     let id = required_str(args, "id")?;
-    if McpService::is_builtin_id(&id) {
+    if is_preset_id(&id) {
         return Err(PRESET_LOCKED.to_string());
     }
     let value = args
@@ -388,7 +392,7 @@ fn tool_set_apps(state: &AppState, args: &Value) -> Result<Value, String> {
 
 fn tool_delete(state: &AppState, args: &Value) -> Result<Value, String> {
     let id = required_str(args, "id")?;
-    if McpService::is_builtin_id(&id) {
+    if is_preset_id(&id) {
         return Err(PRESET_LOCKED.to_string());
     }
     let deleted = McpService::delete_server(state, &id).map_err(|err| err.to_string())?;
@@ -445,7 +449,7 @@ fn app_catalog() -> Value {
         .collect();
     json!({
         "apps": apps,
-        "presetId": McpService::BUILTIN_MCP_ID,
+        "presetId": PRESET_MCP_ID,
         "note": "apps 只支持上述应用；claude-desktop 与 openclaw 暂不支持由 CC Switch 管理 MCP",
     })
 }
@@ -475,7 +479,7 @@ fn summary(server: &McpServer) -> Value {
     json!({
         "id": server.id,
         "name": server.name,
-        "isPreset": McpService::is_builtin_id(&server.id),
+        "isPreset": is_preset_id(&server.id),
         "transport": transport,
         "command": spec.get("command").cloned().unwrap_or(Value::Null),
         "args": spec.get("args").cloned().unwrap_or(Value::Null),
@@ -580,9 +584,17 @@ impl AppIdStatic for AppType {
             AppType::OpenClaw => "openclaw",
             AppType::Hermes => "hermes",
             AppType::Pi => "pi",
-            AppType::DeepSeekHarness => "deepseek-harness",
-            AppType::TraeCn => "trae-cn",
+            AppType::Dsh => "dsh",
+            AppType::Kimi => "kimi",
+            AppType::WorkBuddy => "workbuddy",
+            AppType::Codebuddy => "codebuddy",
+            AppType::ZCode => "zcode",
+            AppType::Qoder => "qoder",
+            AppType::Agy => "agy",
+            AppType::Copilot => "copilot",
+            AppType::Omp => "omp",
             AppType::Mcode => "mcode",
+            AppType::TraeCn => "trae-cn",
         }
     }
 }
@@ -858,7 +870,7 @@ mod tests {
     fn preset_server_is_protected() {
         let state = test_state();
         for tool in ["ccs_mcp_delete", "ccs_mcp_update"] {
-            let result = call_tool(&state, tool, json!({ "id": McpService::BUILTIN_MCP_ID }));
+            let result = call_tool(&state, tool, json!({ "id": PRESET_MCP_ID }));
             assert_eq!(result.get("isError").and_then(Value::as_bool), Some(true));
             assert!(
                 text_of(&result).contains("预设"),

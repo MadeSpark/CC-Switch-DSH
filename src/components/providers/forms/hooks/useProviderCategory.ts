@@ -7,7 +7,7 @@ import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
 import { openclawProviderPresets } from "@/config/openclawProviderPresets";
 import { hermesProviderPresets } from "@/config/hermesProviderPresets";
-import { deepseekHarnessProviderPresets } from "@/config/deepseekHarnessProviderPresets";
+import { zcodeProviderPresets } from "@/config/zcodeProviderPresets";
 
 interface UseProviderCategoryProps {
   appId: AppId;
@@ -47,7 +47,7 @@ export function useProviderCategory({
 
     // 从预设 ID 提取索引
     const match = selectedPresetId.match(
-      /^(claude|codex|gemini|opencode|openclaw|hermes|deepseek-harness)-(\d+)$/,
+      /^(claude|codex|gemini|opencode|openclaw|hermes|zcode)-(\d+)$/,
     );
     if (!match) return;
 
@@ -68,7 +68,7 @@ export function useProviderCategory({
           preset.category || (preset.isOfficial ? "official" : undefined),
         );
       }
-    } else if (type === "gemini" && appId === "gemini") {
+    } else if (type === "gemini" && (appId === "gemini" || appId === "agy")) {
       const preset = geminiProviderPresets[index];
       if (preset) {
         setCategory(preset.category || undefined);
@@ -88,12 +88,10 @@ export function useProviderCategory({
       if (preset) {
         setCategory(preset.category || undefined);
       }
-    } else if (type === "deepseek-harness" && appId === "deepseek-harness") {
-      const preset = deepseekHarnessProviderPresets[index];
+    } else if (type === "zcode" && appId === "zcode") {
+      const preset = zcodeProviderPresets[index];
       if (preset) {
-        setCategory(
-          preset.category || (preset.isOfficial ? "official" : "custom"),
-        );
+        setCategory(preset.category || undefined);
       }
     }
   }, [appId, selectedPresetId, isEditMode, initialCategory]);

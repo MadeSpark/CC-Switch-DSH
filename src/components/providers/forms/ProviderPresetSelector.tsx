@@ -15,8 +15,13 @@ import type { OpenCodeProviderPreset } from "@/config/opencodeProviderPresets";
 import type { OpenClawProviderPreset } from "@/config/openclawProviderPresets";
 import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
 import type { McodeProviderPreset } from "@/config/mcodeProviderPresets";
+import type { KimiProviderPreset } from "@/config/kimiProviderPresets";
+import type { CopilotProviderPreset } from "@/config/copilotProviderPresets";
+import type { WorkBuddyProviderPreset } from "@/config/workbuddyProviderPresets";
+import type { CodebuddyProviderPreset } from "@/config/codebuddyProviderPresets";
 import type { PiProviderPreset } from "@/config/piProviderPresets";
-import type { DeepSeekHarnessProviderPreset } from "@/config/deepseekHarnessProviderPresets";
+import type { OmpProviderPreset } from "@/config/ompProviderPresets";
+import type { QoderProviderPreset } from "@/config/qoderProviderPresets";
 import type { ProviderCategory } from "@/types";
 import type { AppId } from "@/lib/api";
 import {
@@ -72,8 +77,13 @@ export type AnyPreset =
   | OpenClawProviderPreset
   | HermesProviderPreset
   | PiProviderPreset
-  | DeepSeekHarnessProviderPreset
-  | McodeProviderPreset;
+  | McodeProviderPreset
+  | KimiProviderPreset
+  | OmpProviderPreset
+  | CopilotProviderPreset
+  | WorkBuddyProviderPreset
+  | CodebuddyProviderPreset
+  | QoderProviderPreset;
 
 export type PresetEntry = {
   id: string;
@@ -97,7 +107,7 @@ export function filterPresetEntries(
   return entries.filter((entry) => presetMatches(entry, query, t));
 }
 
-/** 一律按名称排（中文名按拼音插进字母序），不再有官方 / 赞助商置顶 */
+/** 按名称排（中文名按拼音插进字母序），不再有官方 / 赞助商置顶；有排位约定的按 `PRESET_SORT_WEIGHTS` 排 */
 export function getVisiblePresetEntries(
   entries: PresetEntry[],
   { query, t }: { query: string; t: PresetTranslator },
@@ -134,6 +144,7 @@ interface ProviderPresetSelectorProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   category?: ProviderCategory;
+  barAction?: React.ReactNode;
 }
 
 /**
@@ -146,6 +157,7 @@ export function ProviderPresetSelector({
   onPresetChange,
   onUniversalPresetSelect,
   onManageUniversalProviders,
+  barAction,
 }: Readonly<ProviderPresetSelectorProps>) {
   const step = usePresetStep();
   const registerSelector = step?.registerSelector;
@@ -201,6 +213,7 @@ export function ProviderPresetSelector({
 
   return (
     <PresetBar
+      action={barAction}
       appId={step.appId}
       entry={entry}
       versions={entry ? presetVersions(presetEntries, entry) : []}
@@ -264,6 +277,7 @@ function PresetBar({
   versions,
   onChange,
   onVersionChange,
+  action,
 }: {
   appId: AppId;
   entry?: PresetEntry;
@@ -271,6 +285,7 @@ function PresetBar({
   versions: PresetEntry[];
   onChange: () => void;
   onVersionChange: (id: string) => void;
+  action?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const family = versions.length > 1 ? entry?.preset.family : undefined;
@@ -306,9 +321,16 @@ function PresetBar({
             </div>
           )}
         </div>
-        <Button type="button" variant="quiet" size="compact" onClick={onChange}>
-          {t("providerPreset.change")}
-        </Button>
+        {action ?? (
+          <Button
+            type="button"
+            variant="quiet"
+            size="compact"
+            onClick={onChange}
+          >
+            {t("providerPreset.change")}
+          </Button>
+        )}
       </div>
       {entry && family && (
         <VersionSwitch

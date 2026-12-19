@@ -1,11 +1,14 @@
-import type {
-  UsageGranularity,
-  UsageRangePreset,
-  UsageRangeSelection,
-} from "@/types/usage";
+import type { UsageRangePreset, UsageRangeSelection } from "@/types/usage";
+
+/**
+ * 趋势图的时间桶粒度。只影响「趋势」一个查询的桶宽，不属于 usage 的数据结构，
+ * 所以和 usageRange 一起放在 lib（不进 `@/types/usage`）。
+ *
+ * 10m / 30m / 1h / 6h / 12h 都小于一天，图表用「日期 + 时:分」标签；1d 只显示日期。
+ */
+export type UsageGranularity = "10m" | "30m" | "1h" | "6h" | "12h" | "1d";
 
 const DAY_SECONDS = 24 * 60 * 60;
-const DAY_MS = DAY_SECONDS * 1000;
 
 export interface ResolvedUsageRange {
   startDate: number;
@@ -22,9 +25,15 @@ function getPresetLookbackStart(
   nowMs: number,
 ): number {
   const dayCount = preset === "7d" ? 7 : preset === "14d" ? 14 : 30;
-  return Math.floor(
-    getStartOfLocalDayDate(nowMs - (dayCount - 1) * DAY_MS).getTime() / 1000,
+  // 按本地日历往前数天：直接减 N×24h 跨夏令时切换会落到相邻日期。
+  // 用年月日重新构造，目标日的午夜也按当天日首算（午夜被夏令时跳过的时区不带上今天的时分）
+  const now = new Date(nowMs);
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - (dayCount - 1),
   );
+  return Math.floor(start.getTime() / 1000);
 }
 
 export function resolveUsageRange(
@@ -72,6 +81,7 @@ export const USAGE_GRANULARITIES: readonly UsageGranularity[] = [
   "10m",
   "30m",
   "1h",
+  "6h",
   "12h",
   "1d",
 ];
@@ -81,8 +91,19 @@ export const USAGE_GRANULARITY_SECONDS: Record<UsageGranularity, number> = {
   "10m": 600,
   "30m": 1800,
   "1h": 3600,
+  "6h": 6 * 3600,
   "12h": 12 * 3600,
   "1d": DAY_SECONDS,
+};
+
+/** 界面上粒度按钮的兜底写法（i18n 里没有对应文案时用） */
+export const USAGE_GRANULARITY_LABELS: Record<UsageGranularity, string> = {
+  "10m": "10 分钟",
+  "30m": "30 分钟",
+  "1h": "1 小时",
+  "6h": "6 小时",
+  "12h": "12 小时",
+  "1d": "1 天",
 };
 
 export function getUsageGranularitySeconds(
@@ -91,7 +112,7 @@ export function getUsageGranularitySeconds(
   return USAGE_GRANULARITY_SECONDS[granularity];
 }
 
-/** 小于一天的粒度（10m/30m/1h/12h）：图表用「日期 + 时:分」标签；1d 只显示日期 */
+/** 小于一天的粒度（10m/30m/1h/6h/12h）：图表用「日期 + 时:分」标签；1d 只显示日期 */
 export function isSubDayUsageGranularity(
   granularity: UsageGranularity,
 ): boolean {

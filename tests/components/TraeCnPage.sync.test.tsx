@@ -1,10 +1,11 @@
-import { render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TraeCnPage } from "@/components/trae-cn/TraeCnPage";
 import { traeCnApi } from "@/lib/api/traeCn";
 import type { TraeProvider } from "@/lib/api/traeCn";
 
-vi.mock("sonner", () => ({
+// 页面通过 @/lib/toast 弹提示（它自己再包 sonner）；这里换成空实现，避免拖进真实 toaster。
+vi.mock("@/lib/toast", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
@@ -132,22 +133,36 @@ describe("Trae CN page auto sync", () => {
       });
       vi.mocked(traeCnApi.listProviders).mockResolvedValue([provider]);
 
-      const { getByText } = render(<TraeCnPage />);
+      render(<TraeCnPage />);
 
       // 首次同步失败：出现轻量失败文案，但没有「重新同步」按钮。
-      await vi.advanceTimersByTimeAsync(800);
-      expect(getByText("同步到 Trae 失败，将自动重试。")).toBeInTheDocument();
+      // 假定时器下 React 的调度也走假队列，用 act 把这一轮渲染刷出来。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800);
+      });
+      expect(
+        screen.getByText("同步到 Trae 失败，将自动重试。"),
+      ).toBeInTheDocument();
+      // 自动重试是页面自己的事：不提供「重新同步」这种手动按钮。
+      expect(
+        screen.queryByRole("button", { name: /重新同步/ }),
+      ).not.toBeInTheDocument();
       expect(
         vi.mocked(traeCnApi.apply).mock.calls.filter(([m]) => m === "route")
           .length,
       ).toBe(1);
 
       // 退避后自动重试成功，失败文案消失。
-      await vi.advanceTimersByTimeAsync(2000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
       expect(
         vi.mocked(traeCnApi.apply).mock.calls.filter(([m]) => m === "route")
           .length,
       ).toBeGreaterThanOrEqual(2);
+      expect(
+        screen.queryByText("同步到 Trae 失败，将自动重试。"),
+      ).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

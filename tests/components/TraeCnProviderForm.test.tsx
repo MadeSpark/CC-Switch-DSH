@@ -7,7 +7,8 @@ import {
 } from "@/components/providers/forms/ProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
-vi.mock("sonner", () => ({
+// 表单里的提示统一走 @/lib/toast（它自己再包 sonner），这里换成空实现。
+vi.mock("@/lib/toast", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 

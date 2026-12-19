@@ -7,7 +7,7 @@
 //! `/chat/completions`），所以这里按完整路径注册。
 
 use super::{
-    custom_apps::custom_chat_completions_url, handler_config::OPENAI_PARSER_CONFIG,
+    handler_config::OPENAI_PARSER_CONFIG,
     handler_context::RequestContext, hyper_client::send_request,
     response_processor::process_response, server::ProxyState,
 };
@@ -164,17 +164,15 @@ async fn forward_chat(
     }
 
     let provider_record = provider_record(&provider);
-    let mut ctx = match RequestContext::for_custom_app(
+    let mut ctx = match RequestContext::for_external_provider(
         &state,
         &body,
         &headers,
-        AppType::OpenCode,
+        AppType::TraeCn,
         provider_record,
         requested_model,
-        upstream_model,
-        trae_cn::APP_TYPE.to_string(),
         TRAE_TAG,
-        trae_cn::APP_TYPE,
+        "trae-cn",
     )
     .await
     {
@@ -189,9 +187,9 @@ async fn forward_chat(
             );
         }
     };
-    ctx.outbound_model = Some(body["model"].as_str().unwrap_or_default().to_string());
+    ctx.outbound_model = Some(upstream_model.clone());
 
-    let timeout_secs = state.config.read().await.non_streaming_timeout.max(1);
+    let timeout_secs = u64::from(ctx.app_config.non_streaming_timeout).max(1);
     let proxy_url = super::http_client::get_current_proxy_url();
     let started = Instant::now();
     let upstream = match send_request(
@@ -501,5 +499,24 @@ mod tests {
         let record = provider_record(&provider);
         assert_eq!(record.id, "deepseek");
         assert_eq!(record.settings_config["apiKey"], "sk-test");
+    }
+}
+
+/// 把供应商 base URL 拼成 OpenAI chat/completions 端点（Trae 的自定义模型一律走这个形状）。
+pub(crate) fn custom_chat_completions_url(base_url: &str) -> Option<String> {
+    let base_url = base_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
+        return None;
+    }
+    let lower = base_url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return None;
+    }
+    if lower.ends_with("/chat/completions") {
+        Some(base_url.to_string())
+    } else if lower.ends_with("/v1") || lower.ends_with("/v1beta") {
+        Some(format!("{base_url}/chat/completions"))
+    } else {
+        Some(format!("{base_url}/v1/chat/completions"))
     }
 }

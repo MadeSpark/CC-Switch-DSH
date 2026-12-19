@@ -4,12 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   BookOpen,
-  Boxes,
   ChartColumn,
   ChevronsLeft,
   ChevronsRight,
-  CircleDollarSign,
   Database,
   Folder,
   Globe,
@@ -19,23 +18,23 @@ import {
   Layers,
   LayoutGrid,
   ListChecks,
+  Puzzle,
   Route,
   Server,
   Settings,
   SlidersHorizontal,
+  Boxes,
 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
-import type { CustomApp } from "@/lib/api/customApps";
-import { ProviderIconBox } from "@/components/ProviderIconBox";
-import { APP_IDS } from "@/config/appConfig";
+import { useAppDisplayOrder } from "@/hooks/useAppDisplayOrder";
 import type { GlobalPage, SettingsSection, View } from "@/lib/navigation";
 import { isAppPage } from "@/lib/navigation";
 import { SkillsIcon } from "@/components/BrandIcons";
-import { sidebarWidth, useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
+import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
-import { useSettingsQuery } from "@/lib/query";
 import { useTokenFormat } from "@/hooks/useTokenFormat";
+import { useSettingsQuery } from "@/lib/query";
 import {
   fmtInt,
   formatHitRatePercent,
@@ -48,8 +47,11 @@ import { useSidebarStatus, type AppNavStatus } from "@/hooks/useSidebarStatus";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE, isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
+import type { TourAnchor } from "@/components/OnboardingTour";
 import ccswitchLogo from "@/assets/icons/logo.svg";
 import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
+import { ProviderIconBox } from "@/components/ProviderIconBox";
+import type { CustomApp } from "@/lib/api/customApps";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
@@ -59,12 +61,12 @@ interface SidebarProps {
   activeApp: AppId;
   view: View;
   visibleApps: VisibleApps;
-  settingsSection: SettingsSection;
-  onSelectApp: (app: AppId) => void;
-  onSelectPage: (page: GlobalPage | "settings") => void;
   customApps?: CustomApp[];
   activeCustomAppId?: string | null;
+  settingsSection: SettingsSection;
+  onSelectApp: (app: AppId) => void;
   onSelectCustomApp?: (app: CustomApp) => void;
+  onSelectPage: (page: GlobalPage | "settings") => void;
   onSelectSettingsSection: (section: SettingsSection) => void;
   onExitSettings: () => void;
   /** 打开了「启动时检查应用更新」并且查到了新版本 */
@@ -75,14 +77,14 @@ type DirectoryProps = SidebarProps & { collapsed: boolean };
 
 /**
  * 主导航（v7）：顶条 44 → 应用列表（唯一滚动的区域）→ 全局 6 项（贴底）→ 底栏「应用 · 设置」。
- * 进入设置后整条侧栏换成设置目录。收起时是 72px 的图标轨；
+ * 进入设置后整条侧栏换成设置目录。收起时按界面密度收成紧凑 / 舒适图标轨（见 useSidebarCollapsed）；
  * 展开 / 收起时宽度一步到位，边缘的滑动由盖板的 transform 动画画出（见 useSidebarCollapsed），文字不换行、被裁掉而不是挤成两行。
  * 收起时各行只剩图标，名字由 HoverTip 从右侧报；展开时文字可见，不再挂提示。
  */
 export function Sidebar(props: SidebarProps) {
   const { t } = useTranslation();
   const navRef = useRef<HTMLElement>(null);
-  const { collapsed, toggle } = useSidebarCollapsed(navRef);
+  const { collapsed, toggle, width } = useSidebarCollapsed(navRef);
   const { view } = props;
   const inSettings = view === "settings";
 
@@ -93,7 +95,7 @@ export function Sidebar(props: SidebarProps) {
       className={cn(
         "relative flex h-full shrink-0 flex-col overflow-hidden whitespace-nowrap border-e border-border bg-sidebar text-body text-fg-1",
       )}
-      style={{ width: sidebarWidth(collapsed) }}
+      style={{ width }}
     >
       <a
         href="#main-content"
@@ -219,16 +221,15 @@ function MainDirectory({
   activeApp,
   view,
   visibleApps,
-  onSelectApp,
-  onSelectPage,
   customApps = [],
   activeCustomAppId = null,
+  onSelectApp,
   onSelectCustomApp,
+  onSelectPage,
   appsUpdateAvailable = false,
 }: DirectoryProps) {
   const { t, i18n } = useTranslation();
   const { moneyShort } = useMoneyFormat();
-  const { tokens: formatTokens } = useTokenFormat();
   const { data: settings } = useSettingsQuery();
   const {
     appStatus,
@@ -238,13 +239,17 @@ function MainDirectory({
     todayHitRate,
     authNeedsAttention,
   } = useSidebarStatus();
-  const apps = APP_IDS.filter((app) => visibleApps[app]);
+  const { orderedApps } = useAppDisplayOrder(settings, i18n?.language);
+  // 顺序跟应用页一致（已安装优先，再按拖动后的 appOrder）
+  const apps = orderedApps.filter((app) => visibleApps[app]);
   const onAppPage = isAppPage(view);
 
   // 选了的项里是 0 的不写（没配定价时金额总是 0）；命中率在今天还没有请求时不写；
-  // 全都没有就整个不显示。行尾只写数（两项时上下两行），「今日」只放进悬停和读屏：
-  // 用量统计旁的数本来就是今天的，多写两个字只占地方
+  // 全都没有就整个不显示。两项都有时只写数、上下两行（「今日」放进悬停和读屏）：
+  // 带上「今日」，换成新台币这类长币种后一行放不下，会把「用量统计」挤成省略号
   const locale = getLocaleFromLanguage(getResolvedLang(i18n));
+  // 侧栏「今日」的 Token 数跟用量设置同单位制（国际 K/M/B 或中文 千/万/亿）
+  const { tokens: formatTokens } = useTokenFormat();
   const todayValue = (item: SidebarTodayItem): string | null => {
     switch (item) {
       case "cost":
@@ -268,7 +273,7 @@ function MainDirectory({
     todayValues.length > 0
       ? t("nav.today", { value: todayValues.join(" · ") })
       : undefined;
-  const todayTrailing = todayValues.length > 1 ? todayValues : todayValues[0];
+  const todayTrailing = todayValues.length > 1 ? todayValues : todayText;
 
   const globals: {
     page: GlobalPage;
@@ -278,16 +283,16 @@ function MainDirectory({
     trailingLabel?: string;
     alert?: string;
   }[] = [
-    // MCP 与 Skills 是跨应用的资产中心，和「自定义应用 / 提示词 / 用量」同组
     { page: "mcp", label: "MCP", icon: Server },
-    { page: "skills", label: "Skills", icon: SkillsIcon },
-    {
-      page: "customApps",
-      label: t("customApps.title"),
-      icon: Boxes,
-    },
+    { page: "skills", label: t("nav.skills"), icon: SkillsIcon },
+    { page: "plugins", label: t("nav.plugins"), icon: Puzzle },
     { page: "prompts", label: t("nav.prompts"), icon: BookOpen },
     { page: "sessions", label: t("nav.sessions"), icon: History },
+    {
+      page: "customApps",
+      label: t("customApps.title", { defaultValue: "自定义应用" }),
+      icon: Boxes,
+    },
     {
       page: "auth",
       label: t("nav.auth"),
@@ -318,6 +323,7 @@ function MainDirectory({
         <div
           role="group"
           aria-label={t("nav.appsGroup")}
+          data-tour="apps"
           className="flex shrink-0 flex-col"
         >
           {apps.map((app) => (
@@ -347,7 +353,7 @@ function MainDirectory({
       <div
         className={cn(
           "h-px shrink-0 bg-border",
-          collapsed ? "mx-[18px] my-1.5" : "mx-4 mb-1.5 mt-0.5",
+          collapsed ? "mx-auto my-1.5 w-rail-item" : "mx-4 mb-1.5 mt-0.5",
         )}
       />
 
@@ -362,6 +368,7 @@ function MainDirectory({
             trailing={item.trailing}
             trailingLabel={item.trailingLabel}
             alert={item.alert}
+            tourAnchor={`nav-${item.page}` as TourAnchor}
             onClick={() => onSelectPage(item.page)}
           />
         ))}
@@ -371,7 +378,7 @@ function MainDirectory({
       <div
         className={cn(
           "my-1.5 h-px shrink-0 bg-border",
-          collapsed ? "mx-[18px]" : "mx-4",
+          collapsed ? "mx-auto w-rail-item" : "mx-4",
         )}
       />
 
@@ -382,13 +389,6 @@ function MainDirectory({
           collapsed ? "flex-col" : "gap-1 px-2",
         )}
       >
-        {/* 全局项与「应用 · 设置」之间的分组线；收起时和上面全局项一样无间隙 */}
-        <div
-          className={cn(
-            "h-px shrink-0 bg-border",
-            collapsed ? "mx-3 my-1" : "mx-2 my-1",
-          )}
-        />
         <NavItem
           collapsed={collapsed}
           compact={!collapsed}
@@ -399,6 +399,7 @@ function MainDirectory({
             appsUpdateAvailable ? t("nav.appsHasUpdate") : t("nav.appsTitle")
           }
           dot={appsUpdateAvailable}
+          tourAnchor="nav-apps"
           onClick={() => onSelectPage("apps")}
         />
         <NavItem
@@ -407,6 +408,8 @@ function MainDirectory({
           selected={false}
           icon={Settings}
           label={t("nav.settings")}
+          title={t("nav.settings")}
+          tourAnchor="nav-settings"
           onClick={() => onSelectPage("settings")}
         />
       </div>
@@ -466,7 +469,7 @@ function CustomAppNavItem({
           aria-label={app.name}
           aria-current={selected ? "page" : undefined}
           className={cn(
-            "mx-auto flex h-8 w-12 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
+            "mx-auto flex h-8 w-rail-item shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
             selected && "bg-selected hover:bg-selected",
           )}
         >
@@ -481,7 +484,7 @@ function CustomAppNavItem({
       onClick={onSelect}
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "mx-2 flex h-7 w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
+        "mx-2 flex h-nav-row w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
         selected && "bg-selected font-medium hover:bg-selected",
       )}
     >
@@ -536,7 +539,7 @@ function AppNavItem({
           aria-label={tip}
           aria-current={selected ? "page" : undefined}
           className={cn(
-            "mx-auto flex h-8 w-12 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
+            "mx-auto flex h-8 w-rail-item shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
             selected && "bg-selected hover:bg-selected",
           )}
         >
@@ -566,7 +569,7 @@ function AppNavItem({
       onClick={onSelect}
       aria-current={selected ? "page" : undefined}
       className={cn(
-        "mx-2 flex h-7 w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
+        "mx-2 flex h-nav-row w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
         selected && "bg-selected font-medium hover:bg-selected",
       )}
     >
@@ -623,6 +626,9 @@ function NavItem({
   trailingLabel,
   alert,
   dot = false,
+  dotTone = "neutral",
+  endDot = false,
+  tourAnchor,
   onClick,
 }: {
   collapsed: boolean;
@@ -638,11 +644,18 @@ function NavItem({
   trailingLabel?: string;
   /** 红点：需要处理，内容是给读屏的说明 */
   alert?: string;
-  /** 图标角上的圆点：有可用工具更新（应用自身不再检查更新） */
+  /** 圆点：有更新 */
   dot?: boolean;
+  /** 工具更新用中性色（很多人不想追新）；CC Switch 自己的更新用绿色，和工具更新分开 */
+  dotTone?: "neutral" | "success";
+  /** 圆点放在行尾（设置目录里的「关于」），而不是图标角上 */
+  endDot?: boolean;
+  /** 使用教程圈这一项时找它用 */
+  tourAnchor?: TourAnchor;
   onClick: () => void;
 }) {
   const ring = selected ? "border-selected" : "border-sidebar";
+  const dotFill = dotTone === "success" ? "bg-success" : "bg-fg-1";
   const trailingLines =
     trailing == null ? [] : Array.isArray(trailing) ? trailing : [trailing];
   const accessibleName = [
@@ -655,10 +668,11 @@ function NavItem({
   const glyph = (size: number) => (
     <span aria-hidden="true" className="relative flex shrink-0 text-fg-2">
       <Icon className={size === 20 ? "h-5 w-5" : "h-[18px] w-[18px]"} />
-      {dot && (
+      {dot && (collapsed || !endDot) && (
         <span
           className={cn(
-            "absolute -end-1 -top-[3px] h-2.5 w-2.5 rounded-full border-2 bg-fg-1",
+            "absolute -end-1 -top-[3px] h-2.5 w-2.5 rounded-full border-2",
+            dotFill,
             ring,
           )}
         />
@@ -688,8 +702,9 @@ function NavItem({
           onClick={onClick}
           aria-label={title ?? accessibleName}
           aria-current={selected ? "page" : undefined}
+          data-tour={tourAnchor}
           className={cn(
-            "mx-auto flex h-8 w-12 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
+            "mx-auto flex h-8 w-rail-item shrink-0 items-center justify-center rounded-control transition-colors hover:bg-subtle",
             selected && "bg-selected hover:bg-selected",
           )}
         >
@@ -718,9 +733,11 @@ function NavItem({
         onClick={onClick}
         aria-label={trailingLabel ? accessibleName : undefined}
         aria-current={selected ? "page" : undefined}
+        data-tour={tourAnchor}
         className={cn(
-          "flex h-7 shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
-          compact ? "min-w-0 flex-1" : "mx-2 w-[184px]",
+          "flex h-nav-row shrink-0 items-center gap-2 rounded-control px-2 text-start transition-colors hover:bg-subtle",
+          // 底栏两项按各自文字分宽度：「Apps」这类短词不必占满一半，长词（Optionen、Настройки）才放得下
+          compact ? "min-w-0 flex-auto shrink" : "mx-2 w-[184px]",
           selected && "bg-selected font-medium hover:bg-selected",
         )}
       >
@@ -729,9 +746,10 @@ function NavItem({
           <span className="min-w-0 flex-1 truncate">{label}</span>
         ) : (
           <>
-            {/* 有行尾小字时名字不让：放不下就让小字折行（两行正好塞进 28px 的行高） */}
+            {/* 有行尾小字时名字不让：放不下就让小字折行（两行正好塞进 28px 的行高）。
+                裸文字贴着行内距会比模式标签的字更靠边，右边让出标签的 px-1.5 和它对齐 */}
             <span className="shrink-0 grow">{label}</span>
-            <span className="min-w-0 text-end text-caption leading-[13px] tabular-nums text-fg-3">
+            <span className="min-w-0 pe-1.5 text-end text-caption leading-[13px] tabular-nums text-fg-3">
               {trailingLines.map((line) => (
                 <span
                   key={line}
@@ -755,6 +773,12 @@ function NavItem({
             className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
           />
         )}
+        {dot && endDot && (
+          <span
+            aria-hidden="true"
+            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dotFill)}
+          />
+        )}
       </button>
     </HoverTip>
   );
@@ -766,7 +790,7 @@ const SETTINGS_ITEMS: { section: SettingsSection; icon: IconComponent }[] = [
   { section: "general", icon: SlidersHorizontal },
   { section: "appConfig", icon: Folder },
   { section: "modelPresets", icon: ListChecks },
-  { section: "modelPricing", icon: CircleDollarSign },
+  { section: "selectiveConfig", icon: ArrowLeftRight },
   { section: "routing", icon: Route },
   { section: "network", icon: Globe },
   { section: "data", icon: Database },
@@ -800,7 +824,7 @@ function SettingsDirectory({
         <button
           type="button"
           onClick={onExitSettings}
-          className="mx-2 flex h-7 w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start text-fg-2 transition-colors hover:bg-subtle hover:text-fg-1"
+          className="mx-2 flex h-nav-row w-[184px] shrink-0 items-center gap-2 rounded-control px-2 text-start text-fg-2 transition-colors hover:bg-subtle hover:text-fg-1"
         >
           <ArrowLeft className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
           {t("nav.back")}

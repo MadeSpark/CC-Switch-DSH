@@ -8,10 +8,10 @@ import { usageApi } from "@/lib/api/usage";
 import {
   getUsageGranularitySeconds,
   resolveUsageRange,
+  type UsageGranularity,
 } from "@/lib/usageRange";
 import type {
   LogFilters,
-  UsageGranularity,
   UsageRangeSelection,
   UsageScopeFilters,
 } from "@/types/usage";
@@ -270,7 +270,9 @@ export function useUsageTrends(
         effective.appType,
         effective.providerName,
         effective.model,
-        granularity ? getUsageGranularitySeconds(granularity) : undefined,
+        granularity == null
+          ? undefined
+          : getUsageGranularitySeconds(granularity),
       );
     },
     enabled: options?.enabled ?? true,
@@ -325,6 +327,7 @@ export function useProviderStats(
       );
     },
     placeholderData: keepPreviousData,
+    enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
   });
@@ -355,6 +358,7 @@ export function useModelStats(
       );
     },
     placeholderData: keepPreviousData,
+    enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
   });
@@ -385,6 +389,7 @@ export function useRequestLogs({
       return usageApi.getRequestLogs(effectiveFilters, page, pageSize);
     },
     placeholderData: keepPreviousData,
+    enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS, // 每30秒自动刷新
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
   });
@@ -425,14 +430,6 @@ export function useModelPricing() {
   return useQuery({
     queryKey: usageKeys.pricing(),
     queryFn: usageApi.getModelPricing,
-  });
-}
-
-export function useProviderLimits(providerId: string, appType: string) {
-  return useQuery({
-    queryKey: usageKeys.limits(providerId, appType),
-    queryFn: () => usageApi.checkProviderLimits(providerId, appType),
-    enabled: !!providerId && !!appType,
   });
 }
 

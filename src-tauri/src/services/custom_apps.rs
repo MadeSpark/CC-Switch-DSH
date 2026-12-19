@@ -68,6 +68,27 @@ fn custom_app_from_row(row: &Row<'_>) -> rusqlite::Result<CustomApp> {
     })
 }
 
+/// 自定义应用供应商按 app_type 字符串（"custom:<app_id>"）存在 providers 表里，
+/// 不经过 AppType 枚举，因此这里自带一份行映射。
+fn custom_provider_from_row(row: &Row<'_>) -> rusqlite::Result<Provider> {
+    let id: String = row.get(0)?;
+    let settings_config_str: String = row.get(2)?;
+    Ok(Provider {
+        id,
+        name: row.get(1)?,
+        settings_config: serde_json::from_str(&settings_config_str).unwrap_or(Value::Null),
+        website_url: None,
+        category: None,
+        created_at: row.get(3)?,
+        sort_index: row.get(4)?,
+        notes: None,
+        meta: None,
+        icon: None,
+        icon_color: None,
+        in_failover_queue: row.get(5)?,
+    })
+}
+
 pub(crate) fn custom_app_type_for_id(id: &str) -> String {
     format!("{CUSTOM_APP_TYPE_PREFIX}{id}")
 }
@@ -604,11 +625,100 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))
     }
+
+    /// 读取某个自定义应用自己的供应商。app_type 是 "custom:<app_id>"，不是 AppType 枚举。
+    pub(crate) fn get_custom_app_providers(
+        &self,
+        app_type: &str,
+    ) -> Result<IndexMap<String, Provider>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, settings_config, created_at, sort_index, in_failover_queue
+                 FROM providers
+                 WHERE app_type = ?1
+                 ORDER BY COALESCE(sort_index, 999999), created_at ASC, id ASC",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![app_type], custom_provider_from_row)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        rows.map(|row| row.map(|provider| (provider.id.clone(), provider)))
+            .map(|row| row.map_err(|e| AppError::Database(e.to_string())))
+            .collect()
+    }
+
+    /// 按 id 读某个自定义应用的一行供应商（代理转发时选中的那一家）。
+    pub(crate) fn get_custom_app_provider_by_id(
+        &self,
+        app_type: &str,
+        id: &str,
+    ) -> Result<Option<Provider>, AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT id, name, settings_config, created_at, sort_index, in_failover_queue
+             FROM providers WHERE id = ?1 AND app_type = ?2",
+            params![id, app_type],
+            custom_provider_from_row,
+        )
+        .optional()
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
+    /// 新增/更新自定义应用供应商。只写 providers 表的自定义应用行，
+    /// 不碰 is_current / in_failover_queue，也不进固定应用的队列。
+    pub(crate) fn save_custom_app_provider(
+        &self,
+        app_type: &str,
+        provider: &Provider,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let settings_config = serde_json::to_string(&provider.settings_config)
+            .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?;
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT INTO providers (
+                id, app_type, name, settings_config, created_at, meta, is_current, in_failover_queue
+             ) VALUES (?1, ?2, ?3, ?4, ?5, '{}', 0, 0)
+             ON CONFLICT(id, app_type) DO UPDATE SET
+                name = excluded.name,
+                settings_config = excluded.settings_config,
+                website_url = NULL,
+                category = NULL,
+                notes = NULL,
+                icon = NULL,
+                icon_color = NULL,
+                meta = '{}',
+                is_current = 0,
+                in_failover_queue = 0",
+            params![provider.id, app_type, provider.name, settings_config, now],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 删除自定义应用供应商；返回是否真的删除了行。
+    pub(crate) fn delete_custom_app_provider(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let affected = conn
+            .execute(
+                "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
+                params![provider_id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(affected > 0)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_config::AppType;
     use serde_json::json;
 
     fn provider(id: &str, name: &str, settings: Value) -> Provider {
@@ -665,9 +775,23 @@ mod tests {
                 ],
             })
         );
-        assert!(db.get_all_providers("opencode").unwrap().is_empty());
-        assert!(db.get_all_providers_cross_app().unwrap().is_empty());
-        assert!(db.get_current_provider("opencode").unwrap().is_none());
+        assert!(db.get_all_providers(&AppType::OpenCode).unwrap().is_empty());
+        // 自定义应用的供应商只挂在 custom:<app_id> 下，任何固定应用的 provider 列表里都不该出现。
+        {
+            let conn = db.conn.lock().expect("db lock");
+            let fixed_rows: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM providers WHERE app_type NOT LIKE 'custom:%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(fixed_rows, 0);
+        }
+        assert!(db
+            .get_current_provider(&AppType::OpenCode)
+            .unwrap()
+            .is_none());
         let conn = db.conn.lock().expect("db lock");
         let flags: (bool, bool) = conn
             .query_row(
@@ -779,7 +903,7 @@ mod tests {
                 "models": {"fixed-model": {}},
             }),
         );
-        db.save_provider("opencode", &fixed).unwrap();
+        db.save_provider(&AppType::OpenCode, &fixed).unwrap();
 
         let first_models = list_custom_app_models(&db, &first.id).unwrap();
         assert_eq!(first_models.len(), 1);

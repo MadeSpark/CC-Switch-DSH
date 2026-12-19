@@ -193,6 +193,7 @@ pub(crate) async fn fetch_feed(channel: &str) -> Result<DshFeed, AppError> {
 }
 
 /// 按本机安装目录 resources/app-update.yml 的 channel 取最新版本。
+#[allow(dead_code)] // 留给后续 UI / 测试用，别按未使用删掉。
 pub(crate) async fn fetch_latest_version_for_channel() -> Result<String, AppError> {
     let channel = installed_channel();
     fetch_feed(&channel).await.map(|feed| feed.version)

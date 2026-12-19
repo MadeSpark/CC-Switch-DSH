@@ -1,8 +1,6 @@
-node_modules/
+node_modules
 dist/
 release/
-/work/
-/backups/
 .DS_Store
 *.log
 .env
@@ -31,19 +29,4 @@ copilot-api
 .history
 CODEBUDDY.md
 mainWindow.js
-
-# Local offline build environment (personal-use fork; never push machine-local caches)
-.cargo-local/
-.rustup-local/
-.tmp-local/
-rustup-init.exe
-
-# Local agent memory and workflow artifacts (never push machine-local records)
-docs/agent-memory/
-docs/superpowers/
-AGENTS.md
-.workbuddy/
-
-# Local E2E runtime artifacts (scripts and docs stay tracked)
-_e2e/app-launch.log
-_e2e/app.pid.json
+.agent-logs/

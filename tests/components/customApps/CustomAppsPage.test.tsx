@@ -66,16 +66,14 @@ const app = (overrides: Partial<CustomApp> = {}): CustomApp => ({
   ...overrides,
 });
 
-function renderPage() {
+function renderPage(props: { onOpenProviders?: (id: string) => void } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(CustomAppsPage),
-    ),
+    <QueryClientProvider client={client}>
+      <CustomAppsPage {...props} />
+    </QueryClientProvider>,
   );
 }
 
@@ -237,6 +235,30 @@ describe("CustomAppsPage 删除与重置 Key", () => {
         "app-1",
       );
     });
+  });
+});
+
+describe("CustomAppsPage 供应商入口", () => {
+  it("展开卡片显示「管理供应商」，点击按应用 id 回调", async () => {
+    const onOpenProviders = vi.fn();
+    renderPage({ onOpenProviders });
+    await screen.findByText("聚合入口");
+    await userEvent.click(screen.getByRole("button", { name: /聚合入口/ }));
+    const manageBtn = await screen.findByRole("button", {
+      name: "管理供应商",
+    });
+    await userEvent.click(manageBtn);
+    expect(onOpenProviders).toHaveBeenCalledWith("app-1");
+  });
+
+  it("没有 onOpenProviders 时不渲染「管理供应商」", async () => {
+    renderPage();
+    await screen.findByText("聚合入口");
+    await userEvent.click(screen.getByRole("button", { name: /聚合入口/ }));
+    await screen.findByText("claude-sonnet-4-providerA");
+    expect(
+      screen.queryByRole("button", { name: "管理供应商" }),
+    ).not.toBeInTheDocument();
   });
 });
 

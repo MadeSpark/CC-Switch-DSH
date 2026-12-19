@@ -1,12 +1,5 @@
 // 使用统计相关类型定义
 
-export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-}
-
 export interface RequestLog {
   requestId: string;
   providerId: string;
@@ -18,6 +11,7 @@ export interface RequestLog {
   pricingModel?: string;
   costMultiplier: string;
   inputTokens: number;
+  freshInputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -44,12 +38,6 @@ export interface SessionSyncResult {
   suspectedDuplicates: number;
   deferredFiles: number;
   errors: string[];
-}
-
-export interface DataSourceSummary {
-  dataSource: string;
-  requestCount: number;
-  totalCostUsd: string;
 }
 
 export interface PaginatedLogs {
@@ -101,12 +89,6 @@ export interface UsageSummaryByApp {
   summary: UsageSummary;
 }
 
-/** 时间桶内单个模型的真实消耗 Tokens（新增输入 + 输出 + 缓存写入 + 缓存命中） */
-export interface ModelTokenUsage {
-  model: string;
-  totalTokens: number;
-}
-
 export interface DailyStats {
   date: string;
   requestCount: number;
@@ -116,8 +98,8 @@ export interface DailyStats {
   totalOutputTokens: number;
   totalCacheCreationTokens: number;
   totalCacheReadTokens: number;
-  /** 该时间桶内按模型拆分的真实消耗 Tokens，按总量降序；按具体模型筛选时为空 */
-  models?: ModelTokenUsage[];
+  /** 仅「全部模型」时后端返回：该桶内按模型拆分的真实消耗 Tokens，按总量降序 */
+  models?: { model: string; totalTokens: number }[];
 }
 
 export interface ProviderStats {
@@ -130,6 +112,10 @@ export interface ProviderStats {
   totalCost: string;
   successRate: number;
   avgLatencyMs: number;
+  /** 缓存命中 Tokens：命中率的分子 */
+  cacheReadTokens: number;
+  /** 可缓存输入（新增输入 + 缓存写入 + 缓存命中）：命中率的分母，与指标卡同口径 */
+  cacheableInputTokens: number;
   /** 速度分子：有首字、输出 ≥ 100 token 的明细请求的输出之和（日汇总不计） */
   speedOutputTokens?: number;
   /** 速度分母：同一批请求的（耗时 − 首字）之和，毫秒 */
@@ -152,6 +138,10 @@ export interface ModelStats {
   totalCost: string;
   avgCostPerRequest: string;
   successRate: number;
+  /** 缓存命中 Tokens：命中率的分子 */
+  cacheReadTokens: number;
+  /** 可缓存输入（新增输入 + 缓存写入 + 缓存命中）：命中率的分母，与指标卡同口径 */
+  cacheableInputTokens: number;
   /** 速度分子分母，口径同 ProviderStats 的四个速度字段 */
   speedOutputTokens?: number;
   speedGenerationMs?: number;
@@ -185,16 +175,6 @@ export interface UsageScopeFilters {
   model?: string;
 }
 
-export interface ProviderLimitStatus {
-  providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
-  dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
-  monthlyExceeded: boolean;
-}
-
 export type UsageRangePreset =
   | "today"
   | "1d"
@@ -203,9 +183,6 @@ export type UsageRangePreset =
   | "30d"
   | "all"
   | "custom";
-
-/** 用量趋势图的时间粒度：10 分钟 / 30 分钟 / 1 小时 / 12 小时 / 1 天 */
-export type UsageGranularity = "10m" | "30m" | "1h" | "12h" | "1d";
 
 export interface UsageRangeSelection {
   preset: UsageRangePreset;
@@ -228,12 +205,9 @@ export interface UsageRangeSelection {
  * only ever show a partial number and mislead users into reading it as the
  * Desktop's full usage. The backend collapses `claude-desktop → claude` in
  * every dashboard query (see `folded_app_type_sql`).
- * `opencode` and `pi` have no proxy handler; their usage reaches this
+ * `opencode`, `pi` and `omp` have no proxy handler; their usage reaches this
  * dashboard through session importers. `openclaw` / `hermes` appear only as
  * managed apps elsewhere.
- * `dsh` (DeepSeek Harness) is session-importer only as well: its usage is
- * parsed out of `session.v4.jsonl.zstd` logs, so the string never goes through
- * a proxy route and differs from the `deepseek-harness` id used elsewhere.
  */
 export type AppType =
   | "claude"
@@ -243,17 +217,17 @@ export type AppType =
   | "opencode"
   | "pi"
   | "mcode"
-  | "dsh";
+  | "kimi"
+  | "dsh"
+  | "agy"
+  | "omp"
+  | "copilot"
+  | "workbuddy"
+  | "codebuddy"
+  | "zcode"
+  | "qoder";
 
-/** 自定义应用的 appType 是后端生成的 `custom-{uuid}`（custom_apps.rs 用 `format!("custom-{}", uuid)`） */
-export type CustomAppTypeFilter = `custom-${string}`;
-
-export type AppTypeFilter = "all" | AppType | CustomAppTypeFilter;
-
-/** 运行时守卫：自定义应用 id 一定带 custom- 前缀，用于把 string 收窄成 CustomAppTypeFilter */
-export const isCustomAppTypeId = (
-  value: string,
-): value is CustomAppTypeFilter => value.startsWith("custom-");
+export type AppTypeFilter = "all" | AppType;
 
 export const KNOWN_APP_TYPES: ReadonlyArray<AppType> = [
   "claude",
@@ -263,33 +237,36 @@ export const KNOWN_APP_TYPES: ReadonlyArray<AppType> = [
   "opencode",
   "pi",
   "mcode",
+  "kimi",
   "dsh",
+  "agy",
+  "omp",
+  "copilot",
+  "workbuddy",
+  "codebuddy",
+  "zcode",
+  "qoder",
 ];
 
-/**
- * App types whose proxy uses an OpenAI-style protocol. Two consequences:
- *
- * 1. `inputTokens` already includes the cached portion (must subtract
- *    `cacheReadTokens` to get fresh-input semantics — see
- *    [getFreshInputTokens]).
- * 2. The protocol does not report cache _creation_ separately, only cache
- *    _reads_. So `cacheCreationTokens` is always 0 for these app types and
- *    the UI should label it as N/A rather than 0.
- *
- * Mirror of the Rust `CACHE_INCLUSIVE_APP_TYPES` whitelist.
- */
-export const CACHE_INCLUSIVE_APP_TYPES: ReadonlySet<string> = new Set([
-  "codex",
+const NO_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set([
   "gemini",
   "grokbuild",
 ]);
 
-// Pi sessions can mix Anthropic and OpenAI APIs, but the dashboard aggregates
-// only by app type. Treat cache-write coverage as partial without changing
-// Pi's fresh-input token semantics.
+/** Session import stores 0 cache writes for these apps, so a 0 in the log means "not reported". */
+export function omitsCacheWrites(appType: string): boolean {
+  return NO_CACHE_WRITE_APP_TYPES.has(appType);
+}
+
+// Pi and Oh My Pi sessions can mix Anthropic and OpenAI APIs, but the dashboard
+// aggregates only by app type. Treat cache-write coverage as partial.
 const PARTIAL_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set([
   "pi",
+  "omp",
   "mcode",
+  "kimi",
+  "workbuddy",
+  "codebuddy",
 ]);
 
 export type CacheWriteAvailability = "ok" | "partial" | "na";
@@ -299,35 +276,13 @@ export function getCacheWriteAvailability(
 ): CacheWriteAvailability {
   if (appTypes.length === 0) return "ok";
   const unavailable = appTypes.filter((appType) =>
-    CACHE_INCLUSIVE_APP_TYPES.has(appType),
+    NO_CACHE_WRITE_APP_TYPES.has(appType),
   ).length;
   if (unavailable === appTypes.length) return "na";
   const partial = appTypes.some((appType) =>
     PARTIAL_CACHE_WRITE_APP_TYPES.has(appType),
   );
   return unavailable === 0 && !partial ? "ok" : "partial";
-}
-
-/** Subset of request-log fields needed to derive cache-normalized input. */
-export interface CacheNormalizableLog {
-  appType: string;
-  inputTokens: number;
-  cacheReadTokens: number;
-}
-
-/**
- * For a single request log, return the input token count with cache reads
- * removed. Anthropic-style providers already report `inputTokens` without
- * cache, so they pass through unchanged.
- */
-export function getFreshInputTokens(log: CacheNormalizableLog): number {
-  if (
-    CACHE_INCLUSIVE_APP_TYPES.has(log.appType) &&
-    log.inputTokens >= log.cacheReadTokens
-  ) {
-    return log.inputTokens - log.cacheReadTokens;
-  }
-  return log.inputTokens;
 }
 
 export const NON_NEGATIVE_DECIMAL_REGEX = /^\d+(?:\.\d+)?$/;
@@ -372,10 +327,4 @@ export function isUnpricedUsage(log: UsageCostLog): boolean {
     (!Number.isFinite(multiplier) || multiplier !== 0) &&
     totalCost === 0
   );
-}
-
-export interface StatsFilters {
-  timeRange: UsageRangePreset;
-  providerId?: string;
-  appType?: string;
 }

@@ -1,15 +1,13 @@
 import { useRef } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import {
-  providersApi,
-  settingsApi,
-  usageApi,
-  sessionsApi,
-  type AppId,
-} from "@/lib/api";
-import type { Provider, Settings, UsageResult, SessionMeta } from "@/types";
+import { providersApi } from "@/lib/api/providers";
+import { usageApi } from "@/lib/api/usage";
+import { sessionsApi } from "@/lib/api/sessions";
+import type { AppId } from "@/lib/api/types";
+import type { Provider, UsageResult, SessionMeta } from "@/types";
 import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
+export { useSettingsQuery } from "./settings";
 
 const sortProviders = (
   providers: Record<string, Provider>,
@@ -34,6 +32,8 @@ const sortProviders = (
   return Object.fromEntries(sortedEntries);
 };
 
+export const CLAUDE_DESKTOP_STATUS_QUERY_KEY = ["claudeDesktopStatus"] as const;
+
 export interface ProvidersQueryData {
   providers: Record<string, Provider>;
   currentProviderId: string;
@@ -41,11 +41,6 @@ export interface ProvidersQueryData {
 
 export interface UseProvidersQueryOptions {
   isProxyRunning?: boolean; // 代理服务是否运行中
-  /**
-   * false 时不发请求。Trae CN 的供应商不走通用 providers 表，页面自己管，
-   * 传 "trae-cn" 给后端 get_providers 只会拿到「未知应用」错误。
-   */
-  enabled?: boolean;
 }
 
 /**
@@ -56,6 +51,8 @@ export const providersQueryOptions = (appId: AppId) => ({
   queryKey: ["providers", appId] as const,
   // 列表很小：没人订阅时也一直留在缓存里，过了默认的 5 分钟再切过去也不画骨架
   gcTime: Infinity,
+  // 不设 staleTime：Pi、Kimi、Copilot CLI 等应用的列表现读客户端自己的文件，终端里改完
+  // 切回窗口要立刻重读。只想复用缓存的地方（如授权中心）在自己的订阅上加 staleTime。
   queryFn: async (): Promise<ProvidersQueryData> => {
     let providers: Record<string, Provider> = {};
     let currentProviderId = "";
@@ -83,23 +80,15 @@ export const useProvidersQuery = (
   appId: AppId,
   options?: UseProvidersQueryOptions,
 ): UseQueryResult<ProvidersQueryData> => {
-  const { isProxyRunning = false, enabled = true } = options || {};
+  const { isProxyRunning = false } = options || {};
 
   // 不设 keepPreviousData：键只随应用变化，占位数据就是上一个应用的列表，
   // 切应用时会先闪一下别家的卡片
   return useQuery({
     ...providersQueryOptions(appId),
-    enabled,
     // 当代理服务运行时，每 10 秒刷新一次供应商列表
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
     refetchInterval: isProxyRunning ? 10000 : false,
-  });
-};
-
-export const useSettingsQuery = (): UseQueryResult<Settings> => {
-  return useQuery({
-    queryKey: ["settings"],
-    queryFn: async () => settingsApi.get(),
   });
 };
 
@@ -320,4 +309,3 @@ export const useSessionsQuery = () => {
 };
 
 // 会话消息查询已迁到 ./sessions（阅读页数据层），这里保留转发给旧调用方
-export { useSessionMessagesQuery } from "./sessions";

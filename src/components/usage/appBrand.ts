@@ -17,7 +17,15 @@ export const APP_TYPE_BRAND: Record<AppType, AppId> = {
   opencode: "opencode",
   pi: "pi",
   mcode: "mcode",
-  dsh: "deepseek-harness",
+  kimi: "kimi",
+  dsh: "dsh",
+  agy: "agy",
+  omp: "omp",
+  copilot: "copilot",
+  workbuddy: "workbuddy",
+  codebuddy: "codebuddy",
+  zcode: "zcode",
+  qoder: "qoder",
 };
 
 /** 用量页里某个应用类型的品牌名（筛选 chip 的悬停提示、数据源说明共用）。 */

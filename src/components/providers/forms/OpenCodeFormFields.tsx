@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { ImeSafeInput } from "@/components/ui/ime-safe-input";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -14,7 +16,7 @@ import {
 } from "@/components/ui/select";
 import { toast } from "@/lib/toast";
 import { Plus, Trash2, ChevronRight } from "lucide-react";
-import { ApiKeySection, ModelDropdown } from "./shared";
+import { ApiKeySection, GptContextWindowHint, ModelDropdown } from "./shared";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -22,11 +24,21 @@ import {
 } from "@/lib/api/model-fetch";
 import { opencodeNpmPackages } from "@/config/opencodeProviderPresets";
 import { cn } from "@/lib/utils";
+import { isPlainObject } from "@/lib/requestOverrides";
 import {
   getModelExtraFields,
   isKnownModelKey,
+  isReasoningEffortMap,
+  modelSupportsImageInput,
+  modelSupportsReasoning,
   OPENCODE_EXTRA_OPTION_DRAFT_PREFIX,
+  withModelImageInput,
+  withModelReasoning,
+  type OpenCodeModelDialect,
 } from "./helpers/opencodeFormUtils";
+import { StructuredOptionsEditor } from "./StructuredOptionsEditor";
+import { DshReasoningLevelsPicker } from "./shared/DshReasoningLevelsPicker";
+import { PI_THINKING_LEVELS } from "@/config/piThinkingProfiles";
 import { RequestHeadersEditor } from "./RequestHeadersEditor";
 import {
   findRequestHeaderValue,
@@ -42,6 +54,47 @@ import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import type { PresetModelSource } from "@/lib/modelMetadata";
 import { opencodePresetModelSources } from "@/config/presetModelMetadata";
 import { fillOpenCodeModel, metadataFilledAnything } from "./modelMetadataFill";
+import { useModelPresetPrompt } from "@/hooks/useModelPresetPrompt";
+import { applyPresetToModel } from "@/lib/modelPresetFields";
+import type { ModelPresetParams } from "@/lib/modelPresets";
+import { ModelPresetMatchDialog } from "@/components/model-presets/ModelPresetMatchDialog";
+
+/** 把通用模型预设翻译进 DSH 的模型行字段；模型行已有显式 reasoningEfforts 时以它为准。 */
+function applyDshModelPreset(
+  current: OpenCodeModel,
+  params: ModelPresetParams,
+): OpenCodeModel {
+  const merged = applyPresetToModel(
+    current as Record<string, unknown>,
+    params,
+  ) as Record<string, unknown>;
+  const limit = isPlainObject(merged.limit) ? { ...merged.limit } : {};
+  if (typeof merged.contextWindow === "number") {
+    limit.context = merged.contextWindow;
+    delete merged.contextWindow;
+  }
+  if (typeof merged.maxTokens === "number") {
+    limit.output = merged.maxTokens;
+    delete merged.maxTokens;
+  }
+  if (Object.keys(limit).length > 0) merged.limit = limit;
+
+  if (!("reasoningEfforts" in merged)) {
+    const legacy = params.reasoningEffort?.trim().toLowerCase();
+    if (legacy === "off" || legacy === "none") {
+      merged.reasoningEfforts = false;
+    } else if (
+      legacy &&
+      (PI_THINKING_LEVELS as readonly string[]).includes(legacy)
+    ) {
+      merged.reasoningEfforts = { [legacy]: legacy };
+    }
+  }
+  if (merged.reasoningEfforts === false) merged.reasoning = false;
+  else if (isReasoningEffortMap(merged.reasoningEfforts))
+    merged.reasoning = true;
+  return merged as unknown as OpenCodeModel;
+}
 
 /**
  * Model ID input with local state to prevent focus loss.
@@ -76,7 +129,7 @@ function ModelIdInput({
         }
       }}
       placeholder={placeholder}
-      className="flex-1"
+      className="min-w-0 flex-1"
     />
   );
 }
@@ -169,6 +222,8 @@ function ModelOptionKeyInput({
 
 interface OpenCodeFormFieldsProps {
   allowBuiltinDefaults?: boolean;
+  /** 模型字段方言：DeepSeek Harness 多出思考档位和接口兼容性。 */
+  modelDialect?: OpenCodeModelDialect;
   /** 选中拉取到的模型时补参数所查的预设（MiniMax Code 传自己的）。 */
   presetModelSources?: () => readonly PresetModelSource[];
   apiFormats?: ReadonlyArray<{ value: string; label: string }>;
@@ -204,6 +259,7 @@ interface OpenCodeFormFieldsProps {
 
 export function OpenCodeFormFields({
   allowBuiltinDefaults = false,
+  modelDialect = "opencode",
   presetModelSources = opencodePresetModelSources,
   apiFormats = opencodeNpmPackages,
   npm,
@@ -225,11 +281,17 @@ export function OpenCodeFormFields({
   onExtraOptionsChange,
 }: OpenCodeFormFieldsProps) {
   const { t } = useTranslation();
+  const { offerPresetForModel, dialog: presetPromptDialog } =
+    useModelPresetPrompt();
+  const offeredPresetRef = useRef(new Map<string, string>());
 
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
+  const [presetMatchOpen, setPresetMatchOpen] = useState(false);
   const modelFetchGeneration = useRef(0);
 
+  // Callers without custom headers may pass a fresh {} on every render; compare by content.
+  const headersKey = JSON.stringify(headers);
   useEffect(() => {
     setFetchedModels((prev) => (prev.length === 0 ? prev : []));
     setIsFetchingModels(false);
@@ -237,7 +299,7 @@ export function OpenCodeFormFields({
       // Ignore responses for a previous endpoint/key or an unmounted form.
       modelFetchGeneration.current += 1;
     };
-  }, [baseUrl, apiKey, headers]);
+  }, [baseUrl, apiKey, headersKey]);
 
   const handleFetchModels = useCallback(() => {
     const requestHeaders = normalizeRequestHeaders(headers);
@@ -292,6 +354,8 @@ export function OpenCodeFormFields({
 
   // Track which models have expanded options panel
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set());
+  // 补全可能晚到，要用最新的列表和回调提交。
+  const [modelsRef, commitModels] = useCommittableRef(models, onModelsChange);
 
   // Toggle model expand state
   const toggleModelExpand = (key: string) => {
@@ -313,8 +377,6 @@ export function OpenCodeFormFields({
   };
 
   // 选中拉取到的模型时补上它已知的 limit 和模态（只补空着的）。
-  // 补全可能晚到，要用最新的列表和回调提交。
-  const [modelsRef, commitModels] = useCommittableRef(models, onModelsChange);
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
     presets: presetModelSources,
@@ -334,13 +396,43 @@ export function OpenCodeFormFields({
       { silent },
     );
 
+  // 旧模型预设把思考档位存成单个 reasoningEffort；DSH 行内是档位表，这里
+  // 把它映射为一个可提供的档位，保留自定义映射时仍以 reasoningEfforts 为准。
+  const applyPresetToRow = useCallback(
+    (modelKey: string, params: ModelPresetParams) => {
+      const current = modelsRef.current[modelKey];
+      if (!current) return;
+      commitModels({
+        ...modelsRef.current,
+        [modelKey]: applyDshModelPreset(current, params),
+      });
+      toast.success(t("modelPresets.prompt.updated"));
+    },
+    [commitModels, modelsRef, t],
+  );
+
+  const offerPresetForRow = useCallback(
+    (key: string, modelId: string) => {
+      if (modelDialect !== "dsh") return;
+      const trimmed = modelId.trim();
+      if (!trimmed) return;
+      if (offeredPresetRef.current.get(key) === trimmed) return;
+      const offered = offerPresetForModel(trimmed, (params) =>
+        applyPresetToRow(key, params),
+      );
+      if (offered) offeredPresetRef.current.set(key, trimmed);
+    },
+    [applyPresetToRow, modelDialect, offerPresetForModel],
+  );
+
   const handleApplyFetchedModels = ({ add, remove }: FetchedModelSelection) => {
     const next = { ...models };
     for (const id of remove) delete next[id];
+    const addedIds = add.filter(
+      (id) => !Object.prototype.hasOwnProperty.call(next, id),
+    );
     const additions = Object.fromEntries(
-      add
-        .filter((id) => !Object.prototype.hasOwnProperty.call(next, id))
-        .map((id) => [id, { name: id }]),
+      addedIds.map((id) => [id, { name: id }]),
     );
     commitModels({ ...next, ...additions });
     if (remove.length > 0) {
@@ -351,7 +443,11 @@ export function OpenCodeFormFields({
       });
     }
     // 弹窗里已经显示过这些参数，补完不再提示。
-    for (const id of Object.keys(additions)) fillModelMetadataFor(id, true);
+    for (const id of addedIds) fillModelMetadataFor(id, true);
+    // 批量勾选时逐个弹询问框太吵，只在恰好新增一个模型时问一次。
+    if (modelDialect === "dsh" && addedIds.length === 1) {
+      offerPresetForRow(addedIds[0], addedIds[0]);
+    }
   };
 
   // Remove a model entry
@@ -388,6 +484,7 @@ export function OpenCodeFormFields({
         return next;
       });
     }
+    offerPresetForRow(newKey, newKey);
   };
 
   // Update model name
@@ -396,6 +493,26 @@ export function OpenCodeFormFields({
       ...models,
       [key]: { ...models[key], name },
     });
+  };
+
+  const updateModel = (modelKey: string, model: OpenCodeModel) =>
+    onModelsChange({ ...models, [modelKey]: model });
+
+  const handleDshReasoningChange = (
+    modelKey: string,
+    efforts: false | Record<string, string | null> | undefined,
+  ) => {
+    const model = models[modelKey];
+    if (!model) return;
+    const next = { ...model };
+    if (efforts === undefined) {
+      delete next.reasoning;
+      delete next.reasoningEfforts;
+    } else {
+      next.reasoning = efforts !== false;
+      next.reasoningEfforts = efforts;
+    }
+    onModelsChange({ ...models, [modelKey]: next });
   };
 
   const handleModelLimitChange = (
@@ -628,12 +745,6 @@ export function OpenCodeFormFields({
             ))}
           </SelectContent>
         </Select>
-        <p className="text-xs text-fg-2">
-          {t("opencode.npmPackageHint", {
-            defaultValue:
-              "Select the AI SDK package that matches your provider.",
-          })}
-        </p>
       </div>
 
       {/* API Key */}
@@ -658,12 +769,6 @@ export function OpenCodeFormFields({
           onValueChange={onBaseUrlChange}
           placeholder="https://api.example.com/v1"
         />
-        <p className="text-xs text-fg-2">
-          {t("opencode.baseUrlHint", {
-            defaultValue:
-              "The base URL for the API endpoint. Leave empty to use the default endpoint for official SDKs.",
-          })}
-        </p>
       </div>
 
       <RequestHeadersEditor
@@ -763,7 +868,21 @@ export function OpenCodeFormFields({
           <FormLabel>
             {t("opencode.models", { defaultValue: "Models" })}
           </FormLabel>
-          <div className="flex gap-1">
+          <div className="flex flex-wrap justify-end gap-1">
+            {modelDialect === "dsh" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={Object.keys(models).length === 0}
+                onClick={() => setPresetMatchOpen(true)}
+                className="h-7"
+              >
+                {t("modelPresets.match.open", {
+                  defaultValue: "一键匹配预设",
+                })}
+              </Button>
+            )}
             <FetchedModelPicker
               models={fetchedModels}
               configuredModelIds={Object.keys(models)}
@@ -793,7 +912,14 @@ export function OpenCodeFormFields({
           </p>
         ) : (
           <div className="space-y-2">
-            <div className="flex items-center gap-2 text-xs text-fg-2 px-1 mb-1">
+            <div
+              className={cn(
+                "items-center gap-2 text-xs text-fg-2 px-1 mb-1",
+                modelDialect === "dsh"
+                  ? "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_12rem_2.25rem]"
+                  : "flex",
+              )}
+            >
               <span className="w-9" />
               <span className="flex-1">
                 {t("opencode.modelId", { defaultValue: "模型 ID" })}
@@ -801,12 +927,26 @@ export function OpenCodeFormFields({
               <span className="flex-1">
                 {t("opencode.modelName", { defaultValue: "显示名称" })}
               </span>
+              {modelDialect === "dsh" && (
+                <span className="w-48 shrink-0">
+                  {t("codexConfig.catalogColumnReasoning", {
+                    defaultValue: "思考等级",
+                  })}
+                </span>
+              )}
               <span className="w-9" />
             </div>
             {Object.entries(models).map(([key, model]) => (
               <div key={key} className="space-y-2">
                 {/* Model row */}
-                <div className="flex items-center gap-2">
+                <div
+                  className={cn(
+                    "items-center gap-2",
+                    modelDialect === "dsh"
+                      ? "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_12rem_2.25rem]"
+                      : "flex",
+                  )}
+                >
                   <Button
                     type="button"
                     variant="ghost"
@@ -824,7 +964,7 @@ export function OpenCodeFormFields({
                       )}
                     />
                   </Button>
-                  <div className="flex gap-1 flex-1">
+                  <div className="flex min-w-0 flex-1 gap-1">
                     <ModelIdInput
                       modelId={key}
                       onChange={(newId) => handleModelIdChange(key, newId)}
@@ -848,8 +988,25 @@ export function OpenCodeFormFields({
                     placeholder={t("opencode.modelName", {
                       defaultValue: "Display Name",
                     })}
-                    className="flex-1"
+                    className="min-w-0 flex-1"
                   />
+                  {modelDialect === "dsh" && (
+                    <div className="min-w-0">
+                      {(model.reasoningEfforts === undefined ||
+                        model.reasoningEfforts === false ||
+                        isReasoningEffortMap(model.reasoningEfforts)) && (
+                        <DshReasoningLevelsPicker
+                          value={model.reasoningEfforts}
+                          ariaLabel={t("codexConfig.catalogColumnReasoning", {
+                            defaultValue: "思考等级",
+                          })}
+                          onChange={(efforts) =>
+                            handleDshReasoningChange(key, efforts)
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
                   <HoverTip content={t("common.delete")}>
                     <Button
                       aria-label={t("common.delete")}
@@ -866,70 +1023,124 @@ export function OpenCodeFormFields({
 
                 {/* Expanded model details */}
                 {expandedModels.has(key) && (
-                  <div className="ml-9 pl-4 border-l-2 border-muted space-y-3">
-                    {/* Token limits (model.limit) */}
-                    <div className="space-y-2">
-                      <span className="text-xs font-medium text-fg-2">
-                        {t("opencode.modelLimits", {
-                          defaultValue: "Token Limits",
-                        })}
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div className="space-y-1">
-                          <FormLabel
-                            htmlFor={`opencode-${key}-limit-context`}
-                            className="text-xs text-fg-2"
+                  <div className="ml-9 grid gap-3 border-l-2 border-muted pl-4 sm:grid-cols-2">
+                    <div className="flex min-h-9 flex-wrap items-center gap-x-8 gap-y-2 sm:col-span-2">
+                      {(modelDialect !== "dsh" ||
+                        (model.reasoningEfforts !== undefined &&
+                          model.reasoningEfforts !== false &&
+                          !isReasoningEffortMap(model.reasoningEfforts))) && (
+                        <div className="flex items-center gap-2.5">
+                          <Label
+                            htmlFor={`opencode-${key}-reasoning`}
+                            className="cursor-pointer"
                           >
-                            {t("opencode.limitContext", {
-                              defaultValue: "Context",
-                            })}
-                          </FormLabel>
-                          <Input
-                            id={`opencode-${key}-limit-context`}
-                            type="number"
-                            min={0}
-                            step={1}
-                            value={model.limit?.context ?? ""}
-                            onChange={(e) =>
-                              handleModelLimitChange(
+                            {t("pi.form.reasoning")}
+                          </Label>
+                          <Switch
+                            id={`opencode-${key}-reasoning`}
+                            checked={modelSupportsReasoning(
+                              model,
+                              modelDialect,
+                            )}
+                            onCheckedChange={(checked) =>
+                              updateModel(
                                 key,
-                                "context",
-                                e.target.value,
+                                withModelReasoning(
+                                  model,
+                                  checked,
+                                  modelDialect,
+                                ),
                               )
                             }
-                            placeholder="1048576"
                           />
                         </div>
-                        <div className="space-y-1">
-                          <FormLabel
-                            htmlFor={`opencode-${key}-limit-output`}
-                            className="text-xs text-fg-2"
-                          >
-                            {t("opencode.limitOutput", {
-                              defaultValue: "Output",
-                            })}
-                          </FormLabel>
-                          <Input
-                            id={`opencode-${key}-limit-output`}
-                            type="number"
-                            min={0}
-                            step={1}
-                            value={model.limit?.output ?? ""}
-                            onChange={(e) =>
-                              handleModelLimitChange(
-                                key,
-                                "output",
-                                e.target.value,
-                              )
-                            }
-                            placeholder="131072"
-                          />
-                        </div>
+                      )}
+                      <div className="flex items-center gap-2.5">
+                        <Label
+                          htmlFor={`opencode-${key}-image-input`}
+                          className="cursor-pointer"
+                        >
+                          {t("pi.form.imageInput")}
+                        </Label>
+                        <Switch
+                          id={`opencode-${key}-image-input`}
+                          checked={modelSupportsImageInput(model)}
+                          onCheckedChange={(checked) =>
+                            updateModel(
+                              key,
+                              withModelImageInput(model, checked),
+                            )
+                          }
+                        />
                       </div>
                     </div>
+                    <div className="space-y-2">
+                      <Label htmlFor={`opencode-${key}-limit-context`}>
+                        {t("pi.form.contextWindow")}
+                      </Label>
+                      <Input
+                        id={`opencode-${key}-limit-context`}
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={model.limit?.context ?? ""}
+                        onChange={(e) =>
+                          handleModelLimitChange(key, "context", e.target.value)
+                        }
+                        placeholder="1048576"
+                      />
+                      <GptContextWindowHint
+                        modelId={key}
+                        contextWindow={model.limit?.context}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor={`opencode-${key}-limit-output`}>
+                        {t("pi.form.maxTokens")}
+                      </Label>
+                      <Input
+                        id={`opencode-${key}-limit-output`}
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={model.limit?.output ?? ""}
+                        onChange={(e) =>
+                          handleModelLimitChange(key, "output", e.target.value)
+                        }
+                        placeholder="131072"
+                      />
+                    </div>
+
+                    {modelDialect === "dsh" &&
+                      (model.compat === undefined ||
+                        isPlainObject(model.compat)) && (
+                        <StructuredOptionsEditor
+                          id={`opencode-${key}-compat`}
+                          title={t("pi.form.compatibility")}
+                          hint={t("pi.form.compatibilityHint")}
+                          addLabel={t("pi.form.addCompatibilityOption")}
+                          emptyLabel={t("pi.form.noCompatibilityOptions")}
+                          keyLabel={t("pi.form.optionKey")}
+                          valueLabel={t("pi.form.optionValue")}
+                          keyPlaceholder="supportsDeveloperRole"
+                          valuePlaceholder="false"
+                          removeLabel={t("pi.form.removeCompatibilityOption")}
+                          options={model.compat ?? {}}
+                          onOptionsChange={(compat) => {
+                            const { compat: _previous, ...rest } = model;
+                            updateModel(
+                              key,
+                              Object.keys(compat).length > 0
+                                ? { ...rest, compat }
+                                : (rest as OpenCodeModel),
+                            );
+                          }}
+                          className="sm:col-span-2"
+                        />
+                      )}
 
                     {/* Model Properties (extra fields like variants, cost) */}
-                    <div className="space-y-2">
+                    <div className="space-y-2 sm:col-span-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-fg-2">
                           {t("opencode.modelExtraFields", {
@@ -946,7 +1157,8 @@ export function OpenCodeFormFields({
                           <Plus className="h-3 w-3" />
                         </Button>
                       </div>
-                      {Object.keys(getModelExtraFields(model)).length === 0 ? (
+                      {Object.keys(getModelExtraFields(model, modelDialect))
+                        .length === 0 ? (
                         <p className="text-xs text-fg-2 py-1">
                           {t("opencode.noModelExtraFields", {
                             defaultValue:
@@ -954,64 +1166,64 @@ export function OpenCodeFormFields({
                           })}
                         </p>
                       ) : (
-                        Object.entries(getModelExtraFields(model)).map(
-                          ([fKey, fValue]) => (
-                            <div key={fKey} className="flex items-center gap-2">
-                              <ModelOptionKeyInput
-                                optionKey={fKey}
-                                onChange={(newKey) =>
-                                  handleModelExtraFieldKeyChange(
-                                    key,
-                                    fKey,
-                                    newKey,
-                                  )
+                        Object.entries(
+                          getModelExtraFields(model, modelDialect),
+                        ).map(([fKey, fValue]) => (
+                          <div key={fKey} className="flex items-center gap-2">
+                            <ModelOptionKeyInput
+                              optionKey={fKey}
+                              onChange={(newKey) =>
+                                handleModelExtraFieldKeyChange(
+                                  key,
+                                  fKey,
+                                  newKey,
+                                )
+                              }
+                              placeholder={t(
+                                "opencode.modelExtraFieldKeyPlaceholder",
+                                {
+                                  defaultValue: "variants",
+                                },
+                              )}
+                            />
+                            <ImeSafeInput
+                              value={fValue}
+                              onValueChange={(value) =>
+                                handleModelExtraFieldValueChange(
+                                  key,
+                                  fKey,
+                                  value,
+                                )
+                              }
+                              placeholder={t(
+                                "opencode.modelOptionValuePlaceholder",
+                                {
+                                  defaultValue: '{"order": ["baseten"]}',
+                                },
+                              )}
+                              className="flex-1"
+                            />
+                            <HoverTip content={t("common.delete")}>
+                              <Button
+                                aria-label={t("common.delete")}
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                onClick={() =>
+                                  handleRemoveModelExtraField(key, fKey)
                                 }
-                                placeholder={t(
-                                  "opencode.modelExtraFieldKeyPlaceholder",
-                                  {
-                                    defaultValue: "variants",
-                                  },
-                                )}
-                              />
-                              <ImeSafeInput
-                                value={fValue}
-                                onValueChange={(value) =>
-                                  handleModelExtraFieldValueChange(
-                                    key,
-                                    fKey,
-                                    value,
-                                  )
-                                }
-                                placeholder={t(
-                                  "opencode.modelOptionValuePlaceholder",
-                                  {
-                                    defaultValue: '{"order": ["baseten"]}',
-                                  },
-                                )}
-                                className="flex-1"
-                              />
-                              <HoverTip content={t("common.delete")}>
-                                <Button
-                                  aria-label={t("common.delete")}
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() =>
-                                    handleRemoveModelExtraField(key, fKey)
-                                  }
-                                  className="h-9 w-9 text-fg-2 hover:text-destructive"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </HoverTip>
-                            </div>
-                          ),
-                        )
+                                className="h-9 w-9 text-fg-2 hover:text-destructive"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </HoverTip>
+                          </div>
+                        ))
                       )}
                     </div>
 
                     {/* SDK Options (model.options) */}
-                    <div className="space-y-2">
+                    <div className="space-y-2 sm:col-span-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-fg-2">
                           {t("opencode.sdkOptions", {
@@ -1103,14 +1315,30 @@ export function OpenCodeFormFields({
             ))}
           </div>
         )}
-
-        <p className="text-xs text-fg-2">
-          {t("opencode.modelsHint", {
-            defaultValue:
-              "Configure available models. Model ID is the API identifier, Display Name is shown in the UI.",
-          })}
-        </p>
       </div>
+      {modelDialect === "dsh" && presetPromptDialog}
+      {modelDialect === "dsh" && presetMatchOpen && (
+        <ModelPresetMatchDialog
+          models={Object.entries(models).map(([id, model]) => ({
+            id,
+            rowKey: id,
+            model,
+          }))}
+          applyPreset={(row, params) => ({
+            ...row,
+            model: applyDshModelPreset(row.model, params),
+          })}
+          onApply={(rows) => {
+            commitModels(
+              Object.fromEntries(
+                rows.map((row) => [row.rowKey ?? row.id, row.model]),
+              ),
+            );
+            toast.success(t("modelPresets.prompt.updated"));
+          }}
+          onClose={() => setPresetMatchOpen(false)}
+        />
+      )}
     </>
   );
 }

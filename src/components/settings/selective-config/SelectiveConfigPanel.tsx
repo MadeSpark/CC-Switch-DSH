@@ -11,7 +11,11 @@ import type {
 } from "@/lib/api/selectiveConfig";
 import { buildCatalogGroups, countSelected } from "./selectionLogic";
 import { SelectionTree } from "./SelectionTree";
-import type { ImportFileMeta, PanelMode } from "./useSelectiveConfig";
+import type {
+  ImportFileMeta,
+  PanelMode,
+  SelectiveConfigScope,
+} from "./useSelectiveConfig";
 
 interface SelectiveConfigPanelProps {
   mode: PanelMode;
@@ -27,6 +31,8 @@ interface SelectiveConfigPanelProps {
   onExport: (selection: SelectiveSelection) => void;
   onImport: (selection: SelectiveSelection) => void;
   onClose: () => void;
+  /** 默认迁移全部类别；模型预设页入口只展示并迁移预设与通用参数模板。 */
+  scope?: SelectiveConfigScope;
 }
 
 function sectionLabel(
@@ -130,13 +136,18 @@ export function SelectiveConfigPanel({
   onExport,
   onImport,
   onClose,
+  scope = "all",
 }: SelectiveConfigPanelProps) {
   const { t } = useTranslation();
+  const isPresetScope = scope === "modelPresets";
   const groupsData = buildCatalogGroups(catalog);
   const hasSelection =
     selection !== null && countSelected(groupsData.groups, selection) > 0;
-  const title =
-    mode === "export"
+  const title = isPresetScope
+    ? mode === "export"
+      ? t("modelPresets.exportFileTitle", { defaultValue: "导出模型预设" })
+      : t("modelPresets.importFileTitle", { defaultValue: "导入模型预设" })
+    : mode === "export"
       ? t("settings.selectiveConfig.exportTitle")
       : t("settings.selectiveConfig.importTitle");
 
@@ -159,7 +170,7 @@ export function SelectiveConfigPanel({
               })}
             </p>
           ) : null}
-          {mode === "export" ? (
+          {mode === "export" && !isPresetScope ? (
             <p className="flex items-start gap-2 text-sm text-warning-text">
               <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
               <span>{t("settings.selectiveConfig.exportApiKeyWarning")}</span>
@@ -225,6 +236,8 @@ export function SelectiveConfigPanel({
               >
                 {busy ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isPresetScope ? (
+                  t("modelPresets.exportConfirm", { defaultValue: "导出" })
                 ) : (
                   t("settings.selectiveConfig.exportButton")
                 )}
@@ -238,6 +251,8 @@ export function SelectiveConfigPanel({
               >
                 {importing ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isPresetScope ? (
+                  t("modelPresets.importConfirm")
                 ) : (
                   t("settings.selectiveConfig.importButton")
                 )}

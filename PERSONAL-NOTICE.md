@@ -1,5 +1,7 @@
 # 完全自用说明 / Personal-Use Notice
 
+> **当前版本：CC Switch `4.0.52-dsh.1`（上游 v4.0.52 快照 + 个人功能重新移植）。** 4.0.52 的恢复内容、构建与验证详见 [docs/feature-restoration.md](docs/feature-restoration.md) 和 [docs/integration-v4.0.52.md](docs/integration-v4.0.52.md)；下文 `4.0.14-dsh.*` 差异清单保留为历史记录。
+>
 > 本仓库是 **MadeSpark 个人自用** 的 CC Switch 修改版，**不是**官方发行版，也**不面向公众分发**。
 > This repository is a **personal-use-only** fork maintained by MadeSpark. It is **not** an official release and is **not intended for public distribution**.
 
@@ -10,7 +12,7 @@
 | 来源     | 说明                                                                                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | 上游项目 | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) — 原作者 Jason Young（MIT License，见 [LICENSE](LICENSE)）                 |
-| 代码基线 | 上游 `main` 分支，对应上游提交 `73f37c4`（版本 `v4.0.14`），本地快照提交 `a84d6ee`                                                         |
+| 代码基线 | 当前为上游 `v4.0.52` 快照（本地提交 `dc58a48`）；历史 `4.0.14` 分支基线为上游 `73f37c4`、本地快照 `a84d6ee`，保留在旧版标签 `v4.0.14-dsh.42` 及合并历史中 |
 | 功能来源 | 上游 PR 编号 **#7356**（DeepSeek Harness 原生集成，PR 作者 [yang227](https://github.com/yang227)），已合并进本仓库：本地合并提交 `70735d0` |
 | 本仓库   | [MadeSpark/CC-Switch-DSH](https://github.com/MadeSpark/CC-Switch-DSH) — 仅存放个人修改版                                                   |
 
@@ -18,7 +20,7 @@
 
 ## 与上游的差异 / Local changes
 
-在“上游 `v4.0.14` + PR #7356（DSH 原生集成）”的基础上，本仓库追加了以下个人改动：
+在“上游 `v4.0.14` + PR #7356（DSH 原生集成）”的基础上，本仓库追加了以下个人改动。以下为旧版分支的历史差异清单；当前 `4.0.52-dsh.1` 已将相关能力重新移植到上游 `v4.0.52` 并继续修复，最新差异以两份 `docs/` 文档为准：
 
 1. **DeepSeek Harness 供应商名称可编辑**：修复新增/编辑 DSH 供应商时显示名称总被重置为 `Custom DSH` 的问题；`settingsConfig.displayName` 与供应商名称保持同步（官方线路保持 `DeepSeek` 语义）。
 2. **“取得模型列表”真正可用**：拉取成功后弹出模型选择对话框（搜索、勾选、元数据带入上下文窗口），不再只提示“取得 N 个模型”。

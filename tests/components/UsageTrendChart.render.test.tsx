@@ -1,19 +1,34 @@
-import type { ComponentProps } from "react";
-import { screen, within } from "@testing-library/react";
-import { renderWithQueryClient as render } from "../utils/testQueryClient";
-import userEvent from "@testing-library/user-event";
+import type { ComponentProps, ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render as rtlRender, screen } from "@testing-library/react";
+import {
+  createTestQueryClient,
+  renderWithQueryClient as render,
+} from "../utils/testQueryClient";
 import { describe, expect, it, vi } from "vitest";
 import { UsageTrendChart } from "@/components/usage/UsageTrendChart";
-import { USAGE_CHOICE_KEYS } from "@/components/usage/rememberedChoice";
 
 vi.mock("recharts", async (importOriginal) => {
   const recharts = await importOriginal<typeof import("recharts")>();
   return {
     ...recharts,
-    // jsdom has no layout; keep the actual charts with fixed container dimensions.
-    ResponsiveContainer: (
-      props: ComponentProps<typeof recharts.ResponsiveContainer>,
-    ) => <recharts.ResponsiveContainer {...props} width={640} height={132} />,
+    // jsdom has no layout; keep the actual charts with fixed dimensions.
+    AreaChart: (props: ComponentProps<typeof recharts.AreaChart>) => (
+      <recharts.AreaChart
+        {...props}
+        responsive={false}
+        width={640}
+        height={132}
+      />
+    ),
+    BarChart: (props: ComponentProps<typeof recharts.BarChart>) => (
+      <recharts.BarChart
+        {...props}
+        responsive={false}
+        width={640}
+        height={132}
+      />
+    ),
   };
 });
 
@@ -32,229 +47,95 @@ vi.mock("@/lib/query/usage", () => ({
         requestCount: 12,
         totalInputTokens: 100,
         totalOutputTokens: 50,
-        totalCacheCreationTokens: 20,
+        totalCacheCreationTokens: 0,
         totalCacheReadTokens: 0,
         totalCost: "0.01",
-        models: [
-          { model: "gpt-5", totalTokens: 100 },
-          { model: "claude-sonnet-4", totalTokens: 70 },
-        ],
       },
     ],
     isLoading: false,
   }),
 }));
+
 describe("UsageTrendChart (single metric)", () => {
-  it("shows only the selected metric in the legend and follows the switch", async () => {
-    const user = userEvent.setup();
-    render(
+  it("titles the chart with the metric picked on the metric strip", () => {
+    const { rerender } = render(
       <UsageTrendChart
         range={{ preset: "7d" }}
-        rangeLabel="7d"
+        metric="tokens"
         refreshIntervalMs={0}
       />,
     );
+    // 图表自己不再有指标切换和单系列图例：指标由上方指标条选
+    expect(
+      screen.getByRole("heading", { name: "usage.trend.titleMetric" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("usage-trend-legend")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "usage.trend.cost" }),
+    ).not.toBeInTheDocument();
 
-    const legend = screen.getByTestId("usage-trend-legend");
-    // 默认「Tokens」+ 柱状图：柱内按模型堆叠，所以图例是总指标 + 模型区，
-    // 不再显示 token 类型占比；也不再有第二条「成本（右轴）」图例。
-    expect(legend.textContent).toBe("usage.trend.tokens");
-    const modelLegend = screen.getByTestId("usage-trend-model-legend");
-    expect(modelLegend.textContent).toContain("usage.trend.modelSection");
-    expect(modelLegend.textContent).toContain("gpt-5");
-    expect(modelLegend.textContent).toContain("claude-sonnet-4");
-    expect(screen.queryByText(/usage.trend.costLine/)).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "usage.trend.cost" }));
-    expect(screen.getByTestId("usage-trend-legend")).toHaveTextContent(
-      "usage.trend.cost",
+    rerender(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="hitRate"
+        refreshIntervalMs={0}
+      />,
     );
-
-    await user.click(
-      screen.getByRole("button", { name: "usage.trend.requests" }),
-    );
-    expect(screen.getByTestId("usage-trend-legend")).toHaveTextContent(
-      "usage.trend.requestsLegend",
-    );
-  });
-
-  it("reopens on the metric picked last time", async () => {
-    const user = userEvent.setup();
-    const props = {
-      range: { preset: "7d" as const },
-      rangeLabel: "7d",
-      refreshIntervalMs: 0,
-    };
-    const first = render(<UsageTrendChart {...props} />);
-    await user.click(screen.getByRole("button", { name: "usage.trend.cost" }));
-    first.unmount();
-
-    render(<UsageTrendChart {...props} />);
-    expect(screen.getByTestId("usage-trend-legend")).toHaveTextContent(
-      "usage.trend.cost",
-    );
+    expect(
+      screen.getByRole("heading", { name: "usage.trend.titleMetric" }),
+    ).toBeInTheDocument();
   });
 });
 
 describe("UsageTrendChart styles", () => {
-  const props = {
-    range: { preset: "7d" as const },
-    rangeLabel: "7d",
-    refreshIntervalMs: 0,
+  // 样式在用量「设置」里选，存在 settings.usageDisplay.trendChartType
+  const renderWithChartType = (
+    trendChartType?: string,
+    metric: "cost" | "requests" | "tokens" | "hitRate" = "tokens",
+  ) => {
+    const props = {
+      range: { preset: "7d" as const },
+      metric,
+      refreshIntervalMs: 0,
+    };
+    const client = createTestQueryClient();
+    // 不让挂载时的重新拉取用 mock 后端的默认设置覆盖掉这里给的值
+    client.setDefaultOptions({
+      queries: { retry: false, staleTime: Infinity },
+    });
+    client.setQueryData(["settings"], { usageDisplay: { trendChartType } });
+    return rtlRender(<UsageTrendChart {...props} />, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
   };
 
-  it.each(["tokens", "requests", "cost"] as const)(
-    "switches between bar and area charts while keeping the %s metric",
-    async (metric) => {
-      const user = userEvent.setup();
-      const { container } = render(<UsageTrendChart {...props} />);
-      await user.click(
-        screen.getByRole("button", { name: `usage.trend.${metric}` }),
-      );
-      const controls = within(
-        screen.getByRole("group", { name: "usage.trend.chartTypeLabel" }),
-      );
-      const bar = controls.getByRole("button", { name: "usage.trend.bar" });
-      const area = controls.getByRole("button", { name: "usage.trend.area" });
-      const legend = screen.getByTestId("usage-trend-legend").textContent;
+  it("draws a bar chart by default without a style switch on the chart", () => {
+    const { container } = renderWithChartType(undefined);
+    expect(container.querySelector(".recharts-bar-rectangle")).not.toBeNull();
+    expect(container.querySelector(".recharts-area")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "usage.display.trendChartTypes.area",
+      }),
+    ).not.toBeInTheDocument();
+  });
 
-      expect(bar).toHaveAttribute("aria-pressed", "true");
-      expect(container.querySelector(".recharts-bar-rectangle")).not.toBeNull();
-
-      await user.click(area);
-      expect(area).toHaveAttribute("aria-pressed", "true");
-      expect(bar).toHaveAttribute("aria-pressed", "false");
+  it.each(["tokens", "requests", "cost", "hitRate"] as const)(
+    "draws the saved area style for the %s metric",
+    (metric) => {
+      const { container } = renderWithChartType("area", metric);
       expect(container.querySelector(".recharts-area")).not.toBeNull();
       // A one-bucket range must still show a point in area mode.
       expect(container.querySelector(".recharts-area-dot")).not.toBeNull();
       expect(container.querySelector(".recharts-bar-rectangle")).toBeNull();
-      if (metric === "tokens") {
-        // 面积图保留 token 类型占比图例；柱状图是模型堆叠，只显示总指标。
-        expect(screen.getByTestId("usage-trend-legend").textContent).toContain(
-          "usage.trend.legendHit",
-        );
-      } else {
-        expect(screen.getByTestId("usage-trend-legend").textContent).toBe(
-          legend,
-        );
-      }
-
-      await user.click(bar);
-      expect(bar).toHaveAttribute("aria-pressed", "true");
-      expect(container.querySelector(".recharts-bar-rectangle")).not.toBeNull();
-      expect(container.querySelector(".recharts-area")).toBeNull();
-      expect(screen.getByTestId("usage-trend-legend").textContent).toBe(legend);
     },
   );
 
-  it("remembers the chart style independently of the metric and filters", async () => {
-    const user = userEvent.setup();
-    const first = render(<UsageTrendChart {...props} />);
-    await user.click(screen.getByRole("button", { name: "usage.trend.area" }));
-    await user.click(screen.getByRole("button", { name: "usage.trend.cost" }));
-
-    first.rerender(
-      <UsageTrendChart
-        {...props}
-        range={{ preset: "1d" }}
-        appType="codex"
-        model="gpt-5"
-      />,
-    );
-    expect(
-      screen.getByRole("button", { name: "usage.trend.area" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    first.unmount();
-
-    render(<UsageTrendChart {...props} />);
-    expect(
-      screen.getByRole("button", { name: "usage.trend.area" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("usage-trend-legend")).toHaveTextContent(
-      "usage.trend.cost",
-    );
-  });
-
   it("falls back to a bar chart for an unknown saved style", () => {
-    localStorage.setItem(USAGE_CHOICE_KEYS.trendChartType, "unknown");
-    const { container } = render(<UsageTrendChart {...props} />);
-
-    expect(
-      screen.getByRole("button", { name: "usage.trend.bar" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    const { container } = renderWithChartType("unknown");
     expect(container.querySelector(".recharts-bar-rectangle")).not.toBeNull();
-  });
-});
-
-describe("UsageTrendChart tokens stacking", () => {
-  const props = {
-    range: { preset: "7d" as const },
-    rangeLabel: "7d",
-    refreshIntervalMs: 0,
-  };
-
-  it("stacks model totals in one bar per bucket and shows the model legend", () => {
-    const { container } = render(<UsageTrendChart {...props} />);
-
-    // tokens 是默认指标：每个模型一段 Bar（同一个 stackId），柱内按模型
-    // 的 token 总量堆叠，不再按 token 类型拆段，也不是并排多根柱。
-    const bars = container.querySelectorAll(".recharts-bar");
-    expect(bars).toHaveLength(2);
-    // 每个时间桶仍然只有一层柱形矩形组（分段堆在同一根柱里）。
-    expect(container.querySelectorAll(".recharts-bar-rectangles")).toHaveLength(
-      bars.length,
-    );
-
-    // 柱状图不显示 token 类型占比图例，只显示总指标 + 模型颜色。
-    expect(screen.getByTestId("usage-trend-legend").textContent).toBe(
-      "usage.trend.tokens",
-    );
-    const modelLegend = screen.getByTestId("usage-trend-model-legend");
-    expect(modelLegend.textContent).toContain("usage.trend.modelSection");
-    expect(modelLegend.textContent).toContain("gpt-5");
-    expect(modelLegend.textContent).toContain("claude-sonnet-4");
-  });
-
-  it("keeps token-type areas and adds one curve per model", async () => {
-    const user = userEvent.setup();
-    const { container } = render(<UsageTrendChart {...props} />);
-    await user.click(screen.getByRole("button", { name: "usage.trend.area" }));
-
-    // 4 段 token 类型堆叠面积 + 2 条模型曲线（fill=none，不加 stackId）。
-    const areas = container.querySelectorAll(".recharts-area");
-    expect(areas).toHaveLength(6);
-    expect(container.querySelectorAll(".usage-trend-model-curve")).toHaveLength(
-      2,
-    );
-
-    // 面积图图例同时包含 token 类型和模型。
-    const legend = screen.getByTestId("usage-trend-legend");
-    expect(legend.textContent).toContain("usage.trend.legendHit");
-    expect(legend.textContent).toContain("usage.trend.legendOutput");
-    const modelLegend = screen.getByTestId("usage-trend-model-legend");
-    expect(modelLegend.textContent).toContain("gpt-5");
-    expect(modelLegend.textContent).toContain("claude-sonnet-4");
-  });
-
-  it("keeps requests and cost as single-series charts", async () => {
-    const user = userEvent.setup();
-    const { container } = render(<UsageTrendChart {...props} />);
-
-    for (const metric of ["requests", "cost"] as const) {
-      await user.click(
-        screen.getByRole("button", { name: `usage.trend.${metric}` }),
-      );
-      // 回到单序列：Bar + Area 一共只有一段（图表样式沿用记忆值，所以
-      // 只断言「不是 4 段堆叠」且总共 1 个序列）。
-      const seriesCount =
-        container.querySelectorAll(".recharts-bar").length +
-        container.querySelectorAll(".recharts-area").length;
-      expect(seriesCount).toBe(1);
-      expect(screen.getByTestId("usage-trend-legend").textContent).toBe(
-        metric === "requests"
-          ? "usage.trend.requestsLegend"
-          : "usage.trend.cost",
-      );
-    }
+    expect(container.querySelector(".recharts-area")).toBeNull();
   });
 });

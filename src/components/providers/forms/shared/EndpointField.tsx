@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Label } from "@/components/ui/label";
+import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { HelpTip } from "@/components/ui/help-tip";
 import { Zap } from "lucide-react";
@@ -12,6 +12,7 @@ interface EndpointFieldProps {
   onChange: (value: string) => void;
   placeholder: string;
   hint?: string;
+  required?: boolean;
   /** 填写说明放进字段名后的「?」，不占页面；和 `hint` 二选一。 */
   help?: string;
   showManageButton?: boolean;
@@ -26,6 +27,7 @@ export function EndpointField({
   onChange,
   placeholder,
   hint,
+  required = true,
   help,
   showManageButton = true,
   onManageClick,
@@ -41,9 +43,12 @@ export function EndpointField({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-0.5">
-          <Label htmlFor={id} className={REQUIRED_LABEL}>
+          <FormLabel
+            htmlFor={id}
+            className={required ? REQUIRED_LABEL : undefined}
+          >
             {label}
-          </Label>
+          </FormLabel>
           {help ? (
             <HelpTip title={label}>{help.replace(/^💡\s*/u, "")}</HelpTip>
           ) : null}
@@ -66,7 +71,7 @@ export function EndpointField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         autoComplete="off"
-        aria-required="true"
+        aria-required={required}
       />
       {hint ? (
         <p className="text-caption text-fg-2">{hint.replace(/^💡\s*/u, "")}</p>

@@ -11,9 +11,6 @@ use crate::services::custom_apps::{
     custom_app_type_for_id, generate_custom_app_api_key, CustomApp,
 };
 use crate::services::model_pricing::ModelPricingInfo;
-use crate::settings::{
-    get_model_presets, save_model_presets, ModelPreset, ModelPresetParams, ModelPresetSettings,
-};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +19,12 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::str::FromStr;
+
+pub mod model_presets;
+
+use self::model_presets::{
+    get_model_presets, save_model_presets, ModelPreset, ModelPresetParams, ModelPresetSettings,
+};
 
 pub(crate) const SELECTIVE_EXPORT_FORMAT: &str = "cc-switch.selective-export";
 pub(crate) const SELECTIVE_EXPORT_SCHEMA_VERSION: u32 = 1;
@@ -734,18 +737,8 @@ fn import_document(
         None
     };
 
-    // Lock order must match model_pricing.rs: pricing file lock first, then db.conn.
-    // Declared before `conn` so that on every early return `conn` drops first.
     if let Some(id) = backup_id.as_deref() {
         log::info!("[selective-config] import backup created: {id}");
-    }
-    let pricing_file_guard = if apply_external_side_effects && !selected_pricing.is_empty() {
-        Some(crate::services::model_pricing::lock_local_pricing_file()?)
-    } else {
-        None
-    };
-    if pricing_file_guard.is_some() {
-        log::info!("[selective-config] pricing file lock acquired");
     }
     let mut conn = lock_conn!(db.conn);
     log::info!("[selective-config] database lock acquired");
@@ -759,37 +752,7 @@ fn import_document(
             mode,
         )?)
     };
-    let pricing_snapshot = if apply_external_side_effects {
-        match (pricing_plan.as_ref(), pricing_file_guard.as_ref()) {
-            (Some(plan), Some(file_guard)) if !plan.writes.is_empty() => {
-                match crate::services::model_pricing::merge_entries_into_local_pricing_file(
-                    file_guard,
-                    &plan
-                        .writes
-                        .iter()
-                        .map(|(_, entry)| entry.clone())
-                        .collect::<Vec<_>>(),
-                ) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => return Err(error),
-                }
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let transaction = match conn.transaction() {
-        Ok(transaction) => transaction,
-        Err(error) => {
-            return Err(restore_pricing_snapshot_after_failure(
-                pricing_file_guard.as_ref(),
-                pricing_snapshot,
-                AppError::from(error),
-            ));
-        }
-    };
+    let transaction = conn.transaction()?;
     let sections_result = (|| -> Result<Vec<SectionResult>, AppError> {
         let mut sections = Vec::new();
 
@@ -838,7 +801,13 @@ fn import_document(
             sections.push(counts.section(format!("customApp:{}", entry.app.id)));
         }
 
-        if let Some(plan) = &pricing_plan {
+        // 正常的导入把定价交给 model_pricing 在事务提交后落盘（见下方），事务里只放供应商与
+        // 自定义应用，避免同一个定价文件被两条写入路径改花。不产生外部副作用（测试/干跑）时，
+        // 定价行仍留在本事务里，保持「一次导入要么全进要么全不进」。
+        if let Some(plan) = pricing_plan
+            .as_ref()
+            .filter(|_| !apply_external_side_effects)
+        {
             for (existed, entry) in &plan.writes {
                 if *existed {
                     upsert_pricing(&transaction, entry)?;
@@ -856,26 +825,38 @@ fn import_document(
         Ok(sections) => sections,
         Err(error) => {
             drop(transaction);
-            return Err(restore_pricing_snapshot_after_failure(
-                pricing_file_guard.as_ref(),
-                pricing_snapshot,
-                error,
-            ));
+            return Err(error);
         }
     };
 
-    if let Err(error) = transaction.commit() {
-        return Err(restore_pricing_snapshot_after_failure(
-            pricing_file_guard.as_ref(),
-            pricing_snapshot,
-            AppError::from(error),
-        ));
-    }
+    transaction.commit()?;
     drop(conn);
-    drop(pricing_file_guard);
     log::info!("[selective-config] transaction committed");
 
     let mut warning_parts = Vec::new();
+
+    // 定价条目在供应商事务提交后交给 model_pricing：它自己持文件锁、先写文件再提交数据库，
+    // 数据库提交失败还会把文件还原回写入前的内容。这里失败只作为警告报告，不回滚已提交的
+    // 供应商（与模型预设保存失败的处理一致）。
+    if let Some(plan) = pricing_plan.as_ref().filter(|_| apply_external_side_effects) {
+        if plan.writes.is_empty() {
+            sections.push(plan.counts.section("modelPricing"));
+        } else {
+            let entries = plan
+                .writes
+                .iter()
+                .map(|(_, entry)| entry.clone())
+                .collect::<Vec<_>>();
+            match crate::services::model_pricing::update_model_pricing_batch(db, entries) {
+                Ok(_) => sections.push(plan.counts.section("modelPricing")),
+                Err(error) => {
+                    let message = format!("数据库已导入，但模型定价保存失败: {error}");
+                    log::warn!("[selective-config] {message}");
+                    warning_parts.push(message);
+                }
+            }
+        }
+    }
 
     if let Some((merged, preset_counts, generic_counts, changed)) = preset_plan {
         let mut pending_sections = Vec::new();
@@ -1392,28 +1373,6 @@ fn plan_pricing_import(
     Ok(PricingImportPlan { counts, writes })
 }
 
-fn restore_pricing_snapshot_after_failure(
-    file_guard: Option<&crate::services::model_pricing::LocalPricingFileGuard>,
-    snapshot: Option<crate::services::model_pricing::LocalPricingFileSnapshot>,
-    error: AppError,
-) -> AppError {
-    let Some(snapshot) = snapshot else {
-        return error;
-    };
-    // A snapshot only exists when the merge ran, which requires the guard.
-    let Some(file_guard) = file_guard else {
-        return AppError::Config(format!(
-            "模型定价导入失败，且无法恢复原定价文件（未持有文件锁）: {error}"
-        ));
-    };
-    match crate::services::model_pricing::restore_local_pricing_file(file_guard, snapshot) {
-        Ok(()) => error,
-        Err(restore_error) => AppError::Config(format!(
-            "模型定价导入失败，且恢复原定价文件失败: {error}；恢复错误: {restore_error}"
-        )),
-    }
-}
-
 fn pricing_exists(conn: &Connection, model_id: &str) -> Result<bool, AppError> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM model_pricing WHERE model_id = ?1",
@@ -1837,7 +1796,7 @@ mod tests {
     fn export_preview_and_import_round_trip_real_provider() {
         let source = database();
         let provider: Provider = serde_json::from_value(rich_provider_value()).unwrap();
-        source.save_provider("claude", &provider).unwrap();
+        source.save_provider(&AppType::Claude, &provider).unwrap();
 
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("rich-provider-export.json");

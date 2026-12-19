@@ -6,12 +6,15 @@ import type {
   RemoteSnapshotInfo,
 } from "@/types";
 import type { AppId } from "./types";
+import type { QoderEdition } from "@/config/qoder";
+import type { WorkBuddyEdition } from "@/config/workbuddy";
 
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
   filePath?: string;
   backupId?: string;
+  warning?: string;
 }
 
 export interface WebDavTestResult {
@@ -28,6 +31,14 @@ export interface CodexUnifyHistoryRestoreResult {
 
 export interface WebDavSyncResult {
   status: string;
+}
+
+export interface AgyDesktopStatus {
+  supported: boolean;
+  installed: boolean;
+  version: string | null;
+  installPath: string | null;
+  dataDirExists: boolean;
 }
 
 export const settingsApi = {
@@ -77,12 +88,36 @@ export const settingsApi = {
     return await invoke("is_portable_mode");
   },
 
-  async getConfigDir(appId: AppId): Promise<string> {
-    return await invoke("get_config_dir", { app: appId });
+  async getConfigDir(
+    appId: AppId,
+    qoderEdition?: QoderEdition,
+    workbuddyEdition?: WorkBuddyEdition,
+  ): Promise<string> {
+    return await invoke("get_config_dir", {
+      app: appId,
+      ...(qoderEdition === undefined ? {} : { qoderEdition }),
+      ...(workbuddyEdition === undefined ? {} : { workbuddyEdition }),
+    });
   },
 
-  async openConfigFolder(appId: AppId): Promise<void> {
-    await invoke("open_config_folder", { app: appId });
+  async getConfigStatus(
+    appId: AppId,
+  ): Promise<{ exists: boolean; path: string }> {
+    return await invoke("get_config_status", { app: appId });
+  },
+
+  /** 只查应用本体在不在，不看配置文件；Linux 上查不到，恒为 false */
+  async isDesktopAppInstalled(appId: "workbuddy" | "zcode"): Promise<boolean> {
+    return await invoke("is_desktop_app_installed", { app: appId });
+  },
+
+  async getAgyDesktopStatus(): Promise<AgyDesktopStatus> {
+    return await invoke("get_agy_desktop_status");
+  },
+
+  /** 开着网关、会压过 CC Switch 设置的 Antigravity 系统级配置的路径；没有则为 null */
+  async getAgyAdminGatewayPath(): Promise<string | null> {
+    return await invoke("get_agy_admin_gateway_path");
   },
 
   async pickDirectory(defaultPath?: string): Promise<string | null> {
@@ -91,14 +126,6 @@ export const settingsApi = {
 
   async selectConfigDirectory(defaultPath?: string): Promise<string | null> {
     return await invoke("pick_directory", { defaultPath });
-  },
-
-  async getClaudeCodeConfigPath(): Promise<string> {
-    return await invoke("get_claude_code_config_path");
-  },
-
-  async getAppConfigPath(): Promise<string> {
-    return await invoke("get_app_config_path");
   },
 
   async openAppConfigFolder(): Promise<void> {
@@ -160,8 +187,10 @@ export const settingsApi = {
     });
   },
 
-  async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_upload");
+  async webdavSyncUpload(
+    allowPlaintextOverwrite = false,
+  ): Promise<WebDavSyncResult> {
+    return await invoke("webdav_sync_upload", { allowPlaintextOverwrite });
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
@@ -176,6 +205,10 @@ export const settingsApi = {
       settings,
       passwordTouched,
     });
+  },
+
+  async webdavSyncClearSettings(): Promise<{ success: boolean }> {
+    return await invoke("webdav_sync_clear_settings");
   },
 
   async webdavSyncFetchRemoteInfo(): Promise<
@@ -196,8 +229,10 @@ export const settingsApi = {
     });
   },
 
-  async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_upload");
+  async s3SyncUpload(
+    allowPlaintextOverwrite = false,
+  ): Promise<WebDavSyncResult> {
+    return await invoke("s3_sync_upload", { allowPlaintextOverwrite });
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {
@@ -212,6 +247,10 @@ export const settingsApi = {
       settings,
       passwordTouched,
     });
+  },
+
+  async s3SyncClearSettings(): Promise<{ success: boolean }> {
+    return await invoke("s3_sync_clear_settings");
   },
 
   async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
@@ -243,10 +282,6 @@ export const settingsApi = {
 
   async setAutoLaunch(enabled: boolean): Promise<boolean> {
     return await invoke("set_auto_launch", { enabled });
-  },
-
-  async getAutoLaunchStatus(): Promise<boolean> {
-    return await invoke("get_auto_launch_status");
   },
 
   async getToolVersions(
@@ -306,10 +341,11 @@ export const settingsApi = {
     return await invoke("probe_tool_installations", { tools });
   },
 
-  /** 「应用」页展示路径、来源和多处安装（和升级前的预检分开调用）。 */
+  /** 「应用」页展示路径、来源和多处安装的本地概览：不执行命令、不做诊断，
+   *  不联网（详细的执行 / 冲突判定走 probeToolInstallations）。 */
   async listToolInstallations(
     tools: string[],
-  ): Promise<ToolInstallationReport[]> {
+  ): Promise<ToolInstallationOverview[]> {
     return await invoke("list_tool_installations", { tools });
   },
 
@@ -327,6 +363,14 @@ export const settingsApi = {
 
   async setOptimizerConfig(config: OptimizerConfig): Promise<boolean> {
     return await invoke("set_optimizer_config", { config });
+  },
+
+  async getPrivacyFilterConfig(): Promise<PrivacyFilterConfig> {
+    return await invoke("get_privacy_filter_config");
+  },
+
+  async setPrivacyFilterConfig(config: PrivacyFilterConfig): Promise<boolean> {
+    return await invoke("set_privacy_filter_config", { config });
   },
 
   async getLogConfig(): Promise<LogConfig> {
@@ -355,6 +399,21 @@ export interface ToolInstallation {
   error: string | null;
   source: string;
   is_path_default: boolean;
+}
+
+/** 安装概览（list_tool_installations）里的一处安装：只有本机路径与来源，
+ *  不执行命令、不带 runnable / version 等探测结果。 */
+export interface ToolInstallationPath {
+  path: string;
+  source: string;
+  is_path_default: boolean;
+}
+
+/** 本机安装概览；执行探测和冲突判定仍由 probe_tool_installations 提供。 */
+export interface ToolInstallationOverview {
+  tool: string;
+  installs: ToolInstallationPath[];
+  is_wsl?: boolean;
 }
 
 /** 卸载对话框里的一处安装：能自动卸载就带 plan，否则给出原因。对应后端 ToolUninstallCandidate。 */
@@ -395,6 +454,11 @@ export interface OptimizerConfig {
   enabled: boolean;
   thinkingOptimizer: boolean;
   cacheInjection: boolean;
+}
+
+export interface PrivacyFilterConfig {
+  enabled: boolean;
+  filterToolResults: boolean;
 }
 
 export interface LogConfig {

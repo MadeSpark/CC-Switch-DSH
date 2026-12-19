@@ -5,7 +5,7 @@ import { useForm } from "react-hook-form";
 import { describe, expect, it, vi } from "vitest";
 import { CodexFormFields } from "@/components/providers/forms/CodexFormFields";
 import { Form } from "@/components/ui/form";
-import { renderWithQueryClient } from "../utils/testQueryClient";
+import { renderWithQueryClient as render } from "../utils/testQueryClient";
 
 vi.mock("@/hooks/useModelMetadataFill", () => ({
   useModelMetadataFill: () => () => {},
@@ -67,8 +67,7 @@ function codexFormProps(
 
 function renderCodexForm(overrides: Partial<CodexFormFieldsProps> = {}) {
   const props = codexFormProps(overrides);
-  // 表单内部用 useModelPresetPrompt（useQuery），需要 QueryClientProvider。
-  renderWithQueryClient(
+  render(
     <FormShell>
       <CodexFormFields {...props} />
     </FormShell>,
@@ -113,6 +112,44 @@ describe("CodexFormFields sub-agent defaults", () => {
   it("stays quiet for a native Responses provider without a list", () => {
     renderCodexForm({ subagentModel: "k3-mini", catalogModels: [] });
     expect(screen.queryByText(NOT_IN_CATALOG)).toBeNull();
+  });
+});
+
+const maxThreadsInput = () =>
+  document.getElementById("codexAgentMaxThreads") as HTMLInputElement | null;
+
+describe("CodexFormFields sub-agent concurrency limit", () => {
+  it("shows the value and writes the typed text through the handler", () => {
+    const onAgentMaxThreadsChange = vi.fn();
+    renderCodexForm({ agentMaxThreads: "8", onAgentMaxThreadsChange });
+    expect(maxThreadsInput()!.value).toBe("8");
+
+    fireEvent.change(maxThreadsInput()!, { target: { value: "12" } });
+    expect(onAgentMaxThreadsChange).toHaveBeenCalledWith("12");
+  });
+
+  it("is shown for the official card too: it is a Codex-wide setting", () => {
+    renderCodexForm({
+      category: "official",
+      onAgentMaxThreadsChange: vi.fn(),
+    });
+    expect(maxThreadsInput()).not.toBeNull();
+    expect(subagentInput()).toBeNull();
+  });
+
+  it("is hidden when the caller gives no handler (Grok Build)", () => {
+    renderCodexForm();
+    expect(maxThreadsInput()).toBeNull();
+  });
+
+  it("points out a multi_agent_v2 total that takes precedence", () => {
+    renderCodexForm({
+      multiAgentV2Total: 5,
+      onAgentMaxThreadsChange: vi.fn(),
+    });
+    expect(
+      screen.getByText(/\[features\.multi_agent_v2\] 写了总数 5/),
+    ).toBeTruthy();
   });
 });
 
@@ -202,7 +239,7 @@ describe("CodexFormFields help tips", () => {
       screen.getByText("不要超过模型或网关的真实输出上限，否则会返回 400。"),
     ).toBeVisible();
     expect(
-      screen.getByText("以下两项只在路由、聚合模式下生效。"),
+      screen.getByText("以下设置只在路由、聚合模式下生效。"),
     ).toBeVisible();
   });
 });
@@ -255,7 +292,7 @@ describe("CodexFormFields Auto Review model", () => {
         </form>
       </FormShell>
     );
-    const { rerender } = renderWithQueryClient(inForm({}));
+    const { rerender } = render(inForm({}));
     rerender(
       inForm({
         catalogModels: [

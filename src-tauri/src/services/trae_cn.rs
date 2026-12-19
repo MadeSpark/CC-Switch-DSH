@@ -23,12 +23,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 
+use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::services::proxy::ProxyService;
 
 /// providers / usage 日志里用的应用标识。
+#[allow(dead_code)]
 pub const APP_TYPE: &str = "trae-cn";
 /// Trae 自定义模型支持的三种协议（和官方 UI 的「API 格式」一一对应）。
 pub const API_FORMAT_OPENAI: &str = "openai";
@@ -682,7 +684,7 @@ pub fn validate_settings(settings: &Value) -> Result<(), AppError> {
 }
 
 pub fn list_providers(db: &Database) -> Result<Vec<TraeProvider>, AppError> {
-    let providers = db.get_all_providers(APP_TYPE)?;
+    let providers = db.get_all_providers(&AppType::TraeCn)?;
     Ok(providers
         .into_iter()
         .filter_map(|(id, provider)| {
@@ -733,13 +735,13 @@ pub fn save_provider(db: &Database, provider: &TraeProvider) -> Result<TraeProvi
     } else {
         Some(provider.icon_color.clone())
     };
-    db.save_provider(APP_TYPE, &record)?;
+    db.save_provider(&AppType::TraeCn, &record)?;
     Ok(provider)
 }
 
 pub fn delete_provider(db: &Database, id: &str) -> Result<bool, AppError> {
     let id = normalize_provider_id(id)?;
-    db.delete_provider(APP_TYPE, &id)?;
+    db.delete_provider(&AppType::TraeCn, &id)?;
     if get_active_provider(db)?.as_deref() == Some(id.as_str()) {
         db.set_setting(SETTING_ACTIVE_PROVIDER, "")?;
     }
@@ -1195,7 +1197,7 @@ fn signature(
 fn upstream_endpoint(base_url: &str, api_format: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
     if api_format == API_FORMAT_OPENAI {
-        return crate::proxy::custom_apps::custom_chat_completions_url(base)
+        return crate::proxy::trae_cn::custom_chat_completions_url(base)
             .unwrap_or_else(|| base.to_string());
     }
     let path = api_endpoint_path(api_format);

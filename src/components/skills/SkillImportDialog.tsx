@@ -6,13 +6,16 @@ import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { AppId } from "@/lib/api/types";
 import type { ImportSkillSelection, UnmanagedSkill } from "@/lib/api/skills";
-import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { cn } from "@/lib/utils";
 import { MatrixSearch } from "@/components/mcp/AppMatrix";
 import { CHECKBOX_CLASS, V7Dialog } from "@/components/mcp/formBits";
+import { APP_IDS_WITH } from "@/config/appSpecs";
 
-/** Pi 的启用状态由 ~/.pi/agent/skills 里有没有这个目录决定，导入时不勾选 */
-const IMPORT_APP_IDS = SKILLS_APP_IDS.filter((app) => app !== "pi");
+/** Pi 与 Oh My Pi 的启用状态由各自原生 skills 目录里有没有这个目录决定，导入时不勾选 */
+const NATIVE_DIR_APPS: AppId[] = ["pi", "omp"];
+const IMPORT_APP_IDS = APP_IDS_WITH.skills.filter(
+  (app) => !NATIVE_DIR_APPS.includes(app),
+);
 
 interface SkillImportDialogProps {
   skills: UnmanagedSkill[];
@@ -23,7 +26,7 @@ interface SkillImportDialogProps {
 }
 
 const isAppId = (value: string): value is AppId =>
-  (SKILLS_APP_IDS as string[]).includes(value);
+  (APP_IDS_WITH.skills as string[]).includes(value);
 
 /** 「导入本机已有…」（宽 560）：选目录 + 选导入后在哪些应用启用。 */
 export function SkillImportDialog({
@@ -36,7 +39,12 @@ export function SkillImportDialog({
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(skills.map((skill) => skill.directory)),
+    () =>
+      new Set(
+        skills
+          .filter((skill) => !skill.hasConflict)
+          .map((skill) => skill.directory),
+      ),
   );
   const appChoices = IMPORT_APP_IDS.filter((app) =>
     visibleAppIds.includes(app),
@@ -46,7 +54,7 @@ export function SkillImportDialog({
     const set = new Set<AppId>();
     for (const skill of skills) {
       for (const found of skill.foundIn) {
-        if (isAppId(found) && found !== "pi") set.add(found);
+        if (isAppId(found) && !NATIVE_DIR_APPS.includes(found)) set.add(found);
       }
     }
     return set;
@@ -82,7 +90,7 @@ export function SkillImportDialog({
     const extra = [...apps].filter((app) => !defaultApps.has(app));
     onImport(
       skills
-        .filter((skill) => selected.has(skill.directory))
+        .filter((skill) => !skill.hasConflict && selected.has(skill.directory))
         .map((skill) => {
           const chosen = new Set<AppId>(extra);
           for (const found of skill.foundIn) {
@@ -90,17 +98,14 @@ export function SkillImportDialog({
           }
           return {
             directory: skill.directory,
+            // 按导入清单逐个取，免得新应用漏写（ZCode 曾在这里被漏掉，勾了也不生效）
             apps: {
-              claude: chosen.has("claude"),
-              codex: chosen.has("codex"),
-              gemini: chosen.has("gemini"),
-              grokbuild: chosen.has("grokbuild"),
-              opencode: chosen.has("opencode"),
               openclaw: false,
-              hermes: chosen.has("hermes"),
               pi: false,
-              mcode: chosen.has("mcode"),
-            },
+              ...Object.fromEntries(
+                IMPORT_APP_IDS.map((app) => [app, chosen.has(app)]),
+              ),
+            } as ImportSkillSelection["apps"],
           };
         }),
     );
@@ -141,7 +146,13 @@ export function SkillImportDialog({
           variant="quiet"
           size="compact"
           onClick={() =>
-            setSelected(new Set(skills.map((skill) => skill.directory)))
+            setSelected(
+              new Set(
+                skills
+                  .filter((skill) => !skill.hasConflict)
+                  .map((skill) => skill.directory),
+              ),
+            )
           }
         >
           {t("skillsPage.import.selectAll")}
@@ -173,7 +184,8 @@ export function SkillImportDialog({
                 id={id}
                 type="checkbox"
                 className={CHECKBOX_CLASS}
-                checked={selected.has(skill.directory)}
+                checked={!skill.hasConflict && selected.has(skill.directory)}
+                disabled={Boolean(skill.hasConflict)}
                 onChange={(event) =>
                   toggle(skill.directory, event.target.checked)
                 }
@@ -199,6 +211,11 @@ export function SkillImportDialog({
                       .join(t("mcpPage.listSeparator")),
                   })}
                 </span>
+                {skill.hasConflict && (
+                  <span className="text-caption text-danger-text">
+                    {t("skillsPage.import.conflict")}
+                  </span>
+                )}
               </label>
             </li>
           );

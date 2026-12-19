@@ -198,3 +198,24 @@ pub fn apply_asset_preset(
 
     Ok(PresetApplyReport { applied, failed })
 }
+
+// ========== 模型预设（独立文件 model-presets.json） ==========
+
+use crate::services::selective_config::model_presets::{
+    self, ModelPresetSettings as ModelPresets,
+};
+
+/// 读取模型预设（命名预设 + 通用参数模板）。
+#[tauri::command]
+pub fn get_model_presets() -> ModelPresets {
+    model_presets::get_model_presets()
+}
+
+/// 保存模型预设，返回落盘后的结果（读回确认，避免前端状态与磁盘不一致）。
+///
+/// Tauri 用 Rust 参数名作为 IPC 的 JSON key；前端 `modelPresetsApi.save` 传的是
+/// `{ payload }`，所以这里必须叫 `payload`（与旧版命令签名一致，不能改成 `presets`）。
+#[tauri::command]
+pub fn save_model_presets(payload: ModelPresets) -> Result<ModelPresets, String> {
+    model_presets::save_model_presets(payload).map_err(|e| e.to_string())
+}

@@ -1,38 +1,91 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export interface DshCurrentState {
-  providerIds: string[];
-  currentProviderId: string | null;
-  currentModel: string | null;
+export interface DshAccountProfile {
+  id: string | null;
+  name: string | null;
+  /** 平台返回的脱敏手机号或邮箱 */
+  contact: string | null;
+  avatarUrl: string | null;
 }
 
-/** DSH 中某个 provider 的地址快照（原始直连 ↔ 本机中转）。 */
+export interface DshWallet {
+  currency: "CNY" | "USD" | string;
+  /** 十进制字符串，原样来自平台 */
+  balance: string;
+}
+
+/**
+ * DeepSeek 账号（OAuth）登录：存在 `$DSH_HOME/.credentials.yaml`，DeepSeek Harness 的
+ * Web 和 Desktop 共用同一份，任一端登录 / 退出两端同时生效。
+ */
+export interface DshAccountStatus {
+  signedIn: boolean;
+  /** 平台拒绝了保存的登录（已过期），DeepSeek Harness 下次请求账号时会清掉 */
+  expired: boolean;
+  issuer: string | null;
+  /** SHA-256 of the stored token; issuer is only the platform origin. */
+  grantFingerprint: string | null;
+  profile: DshAccountProfile | null;
+  /** 充值余额 */
+  wallets: DshWallet[];
+  /** 赠金余额（只列大于 0 的） */
+  bonusWallets: DshWallet[];
+  usageUrl: string | null;
+  topUpUrl: string | null;
+  /** 资料或余额没查到；登录本身还在 */
+  error: string | null;
+  /** 这次去平台查了资料和余额；false 时只读了本机登录（只手动查询） */
+  queried: boolean;
+}
+
+export interface DshLoginStart {
+  flowId: string;
+  /** Platform 的授权页（`https://platform.deepseek.com/dsh/authorize?...`） */
+  authUrl: string;
+  expiresIn: number;
+}
+
+export const dshApi = {
+  /** `remote` 为 false 时不联网，只读本机登录 */
+  accountStatus: (remote: boolean) =>
+    invoke<DshAccountStatus>("dsh_account_status", { remote }),
+  /** Web 和 Desktop 同时退出 */
+  accountSignOut: () => invoke<void>("dsh_account_sign_out"),
+  /** 和 DeepSeek Harness Web 同一套浏览器登录；登录写进 Web 与 Desktop 共用的凭据文件 */
+  loginStart: () => invoke<DshLoginStart>("dsh_account_login_start"),
+  /** 还在等浏览器时是 false，登录已保存时是 true */
+  loginPoll: (flowId: string) =>
+    invoke<boolean>("dsh_account_login_poll", { flowId }),
+  loginCancel: (flowId: string) =>
+    invoke<void>("dsh_account_login_cancel", { flowId }),
+};
+
+// ===== DSH 本地中转（接管 DSH 供应商的 baseURL，按 providerId 转发） =====
+
+/** 一个 DSH 供应商的接管现状。 */
 export interface DshRelayProvider {
   providerId: string;
   name: string;
+  /** 接管前的原始地址，关闭接管/退出时写回。 */
   originalBaseUrl: string | null;
+  /** 接管期间写给 DSH 的本机中转地址。 */
   relayBaseUrl: string | null;
   relayed: boolean;
 }
 
-/** `dsh_relay_status` 的返回：开关状态 + 中转是否已写好 + 各 provider 地址。 */
 export interface DshRelayStatus {
+  /** 用户是否开着接管开关。 */
   relayEnabled: boolean;
+  /** 退出 CC Switch 时是否把 baseURL 换回原始地址。 */
   restoreOnExit: boolean;
+  /** 当前是否真的处于接管状态（以磁盘快照为准）。 */
   attached: boolean;
+  /** 当前监听地址的对外 origin。 */
   baseUrl: string | null;
   providers: DshRelayProvider[];
 }
 
-/** `dsh_relay_self_check` 能发现的一类问题。 */
-export type DshRelayIssueCode =
-  | "proxy_down"
-  | "ledger_missing"
-  | "port_mismatch"
-  | "target_missing"
-  | "orphaned_config";
-
-/** `dsh_relay_self_check` 的返回：路由模式健康快照，repair=true 时附带修复清单。 */
+/** 运行期自检结果；repair=true 时 repaired 记录这次真正修好的问题码。 */
 export interface DshRelayHealth {
   enabled: boolean;
   attached: boolean;
@@ -41,65 +94,27 @@ export interface DshRelayHealth {
   relayBaseUrl: string | null;
   liveProviders: number;
   staleProviders: string[];
-  issues: DshRelayIssueCode[];
+  issues: string[];
   repaired: string[];
   ok: boolean;
 }
 
-/** DSH Desktop 安装状态（官方 feed 探测结果）。 */
-export interface DshDesktopStatus {
-  installed: boolean;
-  version: string | null;
-  installPath: string | null;
-  channel: string;
-  feedVersion: string | null;
-  updateAvailable: boolean;
-  supported: boolean;
-  latestError: string | null;
-}
+/** 自检里出现的问题码（后端 issues/repaired 用的字符串枚举）。 */
+export type DshRelayIssueCode =
+  | "proxy_down"
+  | "ledger_missing"
+  | "port_mismatch"
+  | "target_missing"
+  | "orphaned_config";
 
-export type DshChannel = "stable" | "nightly";
+export const dshRelayStatus = () =>
+  invoke<DshRelayStatus>("dsh_relay_status");
 
-/** DSH Desktop 桌面端安装 / 更新（只走 download.deepseek.com 官方渠道）。 */
-export const dshDesktopApi = {
-  async status(): Promise<DshDesktopStatus> {
-    return await invoke("get_dsh_desktop_status");
-  },
+export const dshRelaySetRelay = (enabled: boolean) =>
+  invoke<DshRelayStatus>("dsh_set_relay", { enabled });
 
-  async install(channel?: DshChannel): Promise<DshDesktopStatus> {
-    return await invoke("install_dsh_desktop", { channel: channel ?? null });
-  },
+export const dshRelaySelfCheck = (repair: boolean) =>
+  invoke<DshRelayHealth>("dsh_relay_self_check", { repair });
 
-  async uninstall(): Promise<void> {
-    return await invoke("uninstall_dsh_desktop");
-  },
-};
-
-export const dshApi = {
-  async getCurrentState(): Promise<DshCurrentState> {
-    return await invoke("get_dsh_current_state");
-  },
-
-  async setCurrentModel(providerId: string, modelId: string): Promise<boolean> {
-    return await invoke("set_dsh_current_model", { providerId, modelId });
-  },
-
-  async getRelayStatus(): Promise<DshRelayStatus> {
-    return await invoke("dsh_relay_status");
-  },
-
-  async setRelay(enabled: boolean): Promise<DshRelayStatus> {
-    return await invoke("dsh_set_relay", { enabled });
-  },
-
-  async setRestoreOnExit(enabled: boolean): Promise<DshRelayStatus> {
-    return await invoke("dsh_set_restore_on_exit", { enabled });
-  },
-
-  async relaySelfCheck(repair: boolean): Promise<DshRelayHealth> {
-    return await invoke("dsh_relay_self_check", { repair });
-  },
-};
-
-/** 运行一次 DSH 中转自检；repair=true 时顺手修复可修的问题。 */
-export const dshRelaySelfCheck = dshApi.relaySelfCheck;
+export const dshSetRestoreOnExit = (enabled: boolean) =>
+  invoke<DshRelayStatus>("dsh_set_restore_on_exit", { enabled });

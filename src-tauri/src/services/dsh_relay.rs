@@ -16,22 +16,831 @@
 //! - 原始地址永远不能是另一个中转地址，否则退出时会把死端口写回 DSH。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
+use std::time::Duration;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::{atomic_write_private, get_app_config_dir};
 use crate::database::Database;
-use crate::deepseek_harness_config::{self as dsh, NativeProviderSource};
-use crate::deepseek_harness_patch as patch;
 use crate::error::AppError;
 use crate::proxy::http_client;
-use crate::proxy::ProxyStatus;
+use crate::proxy::types::ProxyStatus;
 use crate::services::proxy::{proxy_origin, ProxyService};
 use crate::settings;
+
+// ---------------------------------------------------------------------------
+// DeepSeek Harness patch 层（本地实现）
+// ---------------------------------------------------------------------------
+//
+// 上游 4.0.52 的 dsh_config 只面向「编辑器形态」的供应商读写，没有暴露 patch 条目的原始
+// 读/写。中转只需要改写一条 baseURL，所以这里保留旧实现那套「按缩进改一条条目、其它字节
+// 不动」的做法：把供应商转成编辑器形态再整体写回会重写整个节点，接管/恢复就可能顺带丢掉
+// 用户自己写在节点里的字段。
+//
+// profile 解析与上游一致：设置里的 DSH 目录 -> DSH_HOME -> ~/.dsh。改写范围是上游维护的
+// 全部 profile（web/desktop，以及已存在的 headless/acp）：上游把同一份供应商表写进每一份，
+// 只改一份会让跑在另一个 profile 里的 DSH 继续连原始地址。
+
+const OFFICIAL_ENTRY_ID: &str = "llm-deepseek";
+const PI_AI_ENTRY_ID: &str = "llm-pi-ai";
+const DEFAULT_MODEL_ENTRY_ID: &str = "agent-default-model";
+
+const OFFICIAL_ENTRY_NAME: &str = "@deepseek-ai/dsh-llm-deepseek";
+const PI_AI_ENTRY_NAME: &str = "@deepseek-ai/dsh-llm-pi-ai";
+
+const INDENT_STEP: usize = 2;
+const PATCH_BACKUP_SUFFIX: &str = ".ccswitch.bak";
+const API_KEY_FIELD: &str = "apiKey";
+const API_KEY_ENV_FIELD: &str = "apiKeyEnv";
+const DEFAULT_PROFILE_NAME: &str = "default";
+const DESKTOP_PROFILE_NAME: &str = "desktop";
+
+/// DSH 里官方 DeepSeek 路线的供应商 id（llm-deepseek 条目对外的 id）。
+pub const DEEPSEEK_PROVIDER_ID: &str = "deepseek-official";
+
+/// 供应商在 patch 层里的位置：官方条目，或 llm-pi-ai 的 providers 映射。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeProviderSource {
+    DeepSeek,
+    PiAi,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeProvider {
+    pub name: String,
+    pub source: NativeProviderSource,
+    pub config: Value,
+}
+
+/// DSH 原生状态：全部供应商 + 当前默认模型指向的供应商/模型。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativeState {
+    pub providers: IndexMap<String, NativeProvider>,
+    pub current_provider: Option<String>,
+    pub current_model: Option<String>,
+}
+
+/// DSH 主目录，解析顺序与 dsh_config 的 data_dir 相同：设置里的 DSH 目录 -> DSH_HOME -> ~/.dsh。
+/// 测试里不看设置里的覆盖目录：单测要把 DSH_HOME 指到临时目录，不能被本机设置带跑。
+fn dsh_home() -> PathBuf {
+    #[cfg(not(test))]
+    {
+        crate::dsh_config::data_dir()
+    }
+    #[cfg(test)]
+    {
+        std::env::var_os("DSH_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::config::get_home_dir().join(".dsh"))
+    }
+}
+
+/// 每个 profile 的 patch 文件。
+fn profile_path(name: &str) -> PathBuf {
+    dsh_home().join("profiles").join(name).join("cordis.patch.yml")
+}
+
+/// 上游会写这些 profile：web/desktop 总是准备；headless/acp 只在 patch 已存在时写。
+const MANAGED_PROFILES: [&str; 4] = ["web", "desktop", "headless", "acp"];
+/// 供应商是从这两份里读出来展示的（web 优先）。
+const DISPLAY_PROFILES: [&str; 2] = ["web", "desktop"];
+
+/// 没有显式 profile 时用哪个：DSH_PROFILE -> 已存在的 desktop -> default -> desktop。
+fn active_profile() -> String {
+    if let Ok(name) = std::env::var("DSH_PROFILE") {
+        let trimmed = name.trim();
+        if !trimmed.is_empty()
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains(['/', '\\'])
+        {
+            return trimmed.to_string();
+        }
+    }
+    let profiles = dsh_home().join("profiles");
+    if profiles.join(DESKTOP_PROFILE_NAME).is_dir() {
+        return DESKTOP_PROFILE_NAME.to_string();
+    }
+    if profiles.join(DEFAULT_PROFILE_NAME).is_dir() {
+        return DEFAULT_PROFILE_NAME.to_string();
+    }
+    DESKTOP_PROFILE_NAME.to_string()
+}
+
+/// 受 CC Switch 管理的全部 profile patch 文件：web/desktop，外加已存在的 headless/acp。
+/// 上游把同一份供应商表写进每一份，中转也必须在每一份里改写。
+fn relay_patch_paths() -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for name in MANAGED_PROFILES {
+        let path = profile_path(name);
+        if DISPLAY_PROFILES.contains(&name) || path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// 权威的那份 patch 文件（与上游 config_path 一致：web 优先，其次 desktop，再次第一个存在的）。
+/// 备份路径、Harness recovery 副本都按它算。
+fn primary_patch_path() -> PathBuf {
+    DISPLAY_PROFILES
+        .iter()
+        .map(|name| profile_path(name))
+        .find(|path| path.is_file())
+        .or_else(|| {
+            relay_patch_paths()
+                .into_iter()
+                .find(|path| path.is_file())
+        })
+        .unwrap_or_else(|| profile_path(&active_profile()))
+}
+
+fn mapping_key(name: &str) -> serde_yaml::Value {
+    serde_yaml::Value::String(name.to_string())
+}
+
+/// YAML 值转成 JSON 值。未知标签（!!js 表达式之类）只保留值本体：中转不解释它们。
+fn yaml_to_json(value: &serde_yaml::Value) -> Result<Value, AppError> {
+    Ok(match value {
+        serde_yaml::Value::Null => Value::Null,
+        serde_yaml::Value::Bool(flag) => Value::Bool(*flag),
+        serde_yaml::Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Value::from(int)
+            } else if let Some(uint) = number.as_u64() {
+                Value::from(uint)
+            } else {
+                Value::from(number.as_f64().unwrap_or_default())
+            }
+        }
+        serde_yaml::Value::String(text) => Value::String(text.clone()),
+        serde_yaml::Value::Sequence(items) => {
+            Value::Array(items.iter().map(yaml_to_json).collect::<Result<_, _>>()?)
+        }
+        serde_yaml::Value::Mapping(mapping) => {
+            let mut object = Map::new();
+            for (key, item) in mapping {
+                let Some(key) = key.as_str() else {
+                    return Err(AppError::Config(
+                        "Patch layer mapping keys must be strings".to_string(),
+                    ));
+                };
+                object.insert(key.to_string(), yaml_to_json(item)?);
+            }
+            Value::Object(object)
+        }
+        serde_yaml::Value::Tagged(tagged) => yaml_to_json(&tagged.value)?,
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, AppError> {
+    std::fs::read_to_string(path).map_err(|error| AppError::io(path, error))
+}
+
+/// 解析一份 patch 文件成 id -> config。顶层必须是 YAML 数组。
+fn parse_entries(path: &Path, text: &str) -> Result<IndexMap<String, Value>, AppError> {
+    let mut entries = IndexMap::new();
+    if text.trim().is_empty() {
+        return Ok(entries);
+    }
+    let document: serde_yaml::Value = serde_yaml::from_str(text).map_err(|error| {
+        AppError::Config(format!(
+            "Parse {} as patch layer: {error}; CC Switch will not rewrite a patch file it cannot read",
+            path.display()
+        ))
+    })?;
+    let items = match document {
+        serde_yaml::Value::Null => return Ok(entries),
+        serde_yaml::Value::Sequence(items) => items,
+        _ => {
+            return Err(AppError::Config(format!(
+                "{} must contain a top-level YAML array of patch entries",
+                path.display()
+            )))
+        }
+    };
+    for item in items {
+        let serde_yaml::Value::Mapping(map) = item else {
+            continue;
+        };
+        let Some(id) = map
+            .get(&mapping_key("id"))
+            .and_then(serde_yaml::Value::as_str)
+        else {
+            continue;
+        };
+        // 加载器 patch 条目分两种：带 config 的覆盖项，和 insert 之类的指令项；只有前者有 config。
+        let config = match map.get(&mapping_key("config")) {
+            Some(value) => yaml_to_json(value)?,
+            None => Value::Object(Map::new()),
+        };
+        entries.insert(id.to_string(), config);
+    }
+    Ok(entries)
+}
+
+fn read_entries(path: &Path) -> Result<IndexMap<String, Value>, AppError> {
+    if !path.is_file() {
+        return Ok(IndexMap::new());
+    }
+    let text = read_text(path)?;
+    parse_entries(path, &text)
+}
+
+/// 读一条条目的 config 子树。文件/条目不存在都是 None。
+fn read_entry_config(path: &Path, entry_id: &str) -> Result<Option<Value>, AppError> {
+    Ok(read_entries(path)?.shift_remove(entry_id))
+}
+
+/// 凭据引用表：DSH_HOME/.credentials.yaml 里的 refs（旧格式直接是根映射）。
+fn read_credential_references() -> IndexMap<String, String> {
+    let path = dsh_home().join(".credentials.yaml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return IndexMap::new();
+    };
+    let Ok(document) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return IndexMap::new();
+    };
+    let Some(root) = document.as_mapping() else {
+        return IndexMap::new();
+    };
+    let refs = if root.contains_key(&mapping_key("version")) {
+        root.get(&mapping_key("refs")).and_then(|v| v.as_mapping())
+    } else {
+        Some(root)
+    };
+    refs.into_iter()
+        .flat_map(|refs| refs.iter())
+        .filter_map(|(key, value)| Some((key.as_str()?.to_string(), value.as_str()?.to_string())))
+        .collect()
+}
+
+/// 把 apiKeyEnv 指向的凭据解出来，塞回 apiKey（转发时兜底补认证要用）。
+fn with_resolved_api_key(mut config: Value, credentials: &IndexMap<String, String>) -> Value {
+    let reference = config
+        .get(API_KEY_ENV_FIELD)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if let (Some(reference), Some(object)) = (reference, config.as_object_mut()) {
+        if let Some(api_key) = credentials.get(&reference) {
+            object.insert(API_KEY_FIELD.to_string(), Value::String(api_key.clone()));
+        }
+    }
+    config
+}
+
+/// 读 DSH 原生配置。权威 profile 读不出来就报错：把「读不到」当成「供应商没了」会丢原始地址。
+pub(crate) fn read_native_state() -> Result<NativeState, AppError> {
+    let credentials = read_credential_references();
+    let authoritative = primary_patch_path();
+    let mut state = NativeState::default();
+    for path in relay_patch_paths() {
+        let entries = match read_entries(&path) {
+            Ok(entries) => entries,
+            // 权威 profile 读不出来照旧报错；其余 profile 只跳过并记日志。
+            Err(error) if path != authoritative => {
+                log::warn!(
+                    "[DSH-Relay] 跳过无法解析的 DSH profile {}: {error}",
+                    path.display()
+                );
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(Value::Object(section)) = entries.get(OFFICIAL_ENTRY_ID) {
+            state
+                .providers
+                .entry(DEEPSEEK_PROVIDER_ID.to_string())
+                .or_insert_with(|| NativeProvider {
+                    name: "DeepSeek".to_string(),
+                    source: NativeProviderSource::DeepSeek,
+                    config: with_resolved_api_key(Value::Object(section.clone()), &credentials),
+                });
+        }
+        if let Some(providers) = entries
+            .get(PI_AI_ENTRY_ID)
+            .and_then(|config| config.get("providers"))
+            .and_then(Value::as_object)
+        {
+            for (id, config) in providers {
+                let Some(config) = config.as_object() else {
+                    continue;
+                };
+                // 同一 key 在多个 profile 里出现时，先读到的（权威 profile）胜出。
+                if state.providers.contains_key(id) {
+                    continue;
+                }
+                let config = with_resolved_api_key(Value::Object(config.clone()), &credentials);
+                let name = config
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(id)
+                    .to_string();
+                state.providers.insert(
+                    id.clone(),
+                    NativeProvider {
+                        name,
+                        source: NativeProviderSource::PiAi,
+                        config,
+                    },
+                );
+            }
+        }
+        if state.current_provider.is_none() {
+            if let Some(default_model) = entries
+                .get(DEFAULT_MODEL_ENTRY_ID)
+                .and_then(Value::as_object)
+            {
+                state.current_provider = default_model
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                state.current_model = default_model
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+            }
+        }
+    }
+    Ok(state)
+}
+
+/// 替换一条条目的 config 子树，条目不存在就追加。其它条目/注释按字节保留。
+fn write_entry_config(
+    path: &Path,
+    entry_id: &str,
+    entry_name: &str,
+    config: &Value,
+) -> Result<(), AppError> {
+    let text = if path.is_file() {
+        read_text(path)?
+    } else {
+        String::new()
+    };
+    let updated = splice_entry_config(&text, entry_id, entry_name, config)?;
+    // 拒绝写 Harness 加载器读不进去的内容。
+    if !updated.trim().is_empty() {
+        serde_yaml::from_str::<serde_yaml::Value>(&updated).map_err(|error| {
+            AppError::Config(format!(
+                "Refusing to write invalid patch layer for {}: {error}",
+                path.display()
+            ))
+        })?;
+    }
+    if updated == text {
+        return Ok(());
+    }
+    backup(path, &text);
+    write_patch_text(path, &updated)
+}
+
+/// 与 crate::config::write_text_file 相同，但能扛住 Harness 正开着这个文件。
+///
+/// Harness 的 chokidar watcher 在 awaitWriteFinish 窗口里会占住文件，Windows 上原子替换
+/// 就会失败（5/32/33/1175/1176/1177）。那是竞态不是权限问题，所以短退避重试；仍不行就
+/// 退化成原地重写——读者不会和它抢，至少不会把供应商留在死端口上。
+fn write_patch_text(path: &Path, text: &str) -> Result<(), AppError> {
+    let mut last_error: Option<AppError> = None;
+    for attempt in 0..8u64 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(20 * attempt));
+        }
+        match crate::config::write_text_file(path, text) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_share_violation(&error) => last_error = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    log::warn!(
+        "DeepSeek Harness: replacing {} kept failing (the Harness is probably reading it), rewriting in place: {}",
+        path.display(),
+        last_error
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    );
+    write_in_place(path, text).map_err(|error| match &last_error {
+        Some(previous) => {
+            AppError::Config(format!("{previous}; in-place rewrite failed too: {error}"))
+        }
+        None => error,
+    })
+}
+
+fn write_in_place(path: &Path, text: &str) -> Result<(), AppError> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|error| AppError::io(path, error))?;
+    file.write_all(text.as_bytes())
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| AppError::io(path, error))
+}
+
+fn is_transient_share_violation(error: &AppError) -> bool {
+    let source = match error {
+        AppError::Io { source, .. } | AppError::IoContext { source, .. } => source,
+        _ => return false,
+    };
+    matches!(
+        source.raw_os_error(),
+        Some(5 | 32 | 33 | 1175 | 1176 | 1177)
+    ) || source.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// 上一次写之前的内容放在 patch.ccswitch.bak，账本丢失时从这里找原始地址。
+fn backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(PATCH_BACKUP_SUFFIX);
+    PathBuf::from(backup)
+}
+
+fn backup(path: &Path, previous: &str) {
+    if previous.trim().is_empty() {
+        return;
+    }
+    let backup_path = backup_path(path);
+    if std::fs::write(&backup_path, previous).is_err() {
+        log::warn!(
+            "DeepSeek Harness: could not back up {} to {}",
+            path.display(),
+            backup_path.display()
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 缩进感知的文本拼接
+// ---------------------------------------------------------------------------
+
+fn indent_of(line: &str) -> Option<usize> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    Some(line.len() - line.trim_start_matches(' ').len())
+}
+
+/// 解析 key: value（不带数组短横线），返回裸 key。
+fn mapping_key_of(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let colon = trimmed.find(':')?;
+    let rest = &trimmed[colon + 1..];
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    let key = trimmed[..colon].trim();
+    let key = key
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .or_else(|| {
+            key.strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+        })
+        .unwrap_or(key);
+    Some(key)
+}
+
+/// key: 同一行上的标量值。
+fn mapping_value_of(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let colon = trimmed.find(':')?;
+    let rest = trimmed[colon + 1..].trim();
+    if rest.is_empty() || rest.starts_with('#') {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+fn is_entry_start(line: &str) -> bool {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return false;
+    }
+    let trimmed = line.trim_end();
+    trimmed == "-" || trimmed.starts_with("- ")
+}
+
+/// 从 start 开始的条目的行范围 [start, end)。
+fn entry_extent(lines: &[String], start: usize) -> (usize, usize) {
+    let mut end = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        if is_entry_start(line) {
+            end = index;
+            break;
+        }
+    }
+    (start, end)
+}
+
+/// - key: value 形式的条目头（第一个 key 写在短横线那行）。
+fn dash_inline_mapping(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start().strip_prefix('-')?;
+    let rest = rest.strip_prefix(' ')?;
+    let key = mapping_key_of(rest)?;
+    let value = mapping_value_of(rest)?;
+    Some((key, value))
+}
+
+fn find_entry(lines: &[String], entry_id: &str) -> Option<(usize, usize)> {
+    let matches = |value: &str| value.trim_matches(|c| c == '\'' || c == '"') == entry_id;
+    for (index, line) in lines.iter().enumerate() {
+        if !is_entry_start(line) {
+            continue;
+        }
+        let (start, end) = entry_extent(lines, index);
+        let inline = dash_inline_mapping(line)
+            .map(|(key, value)| key == "id" && matches(value))
+            .unwrap_or(false);
+        let indented = (start + 1..end).any(|cursor| {
+            mapping_key_of(&lines[cursor]) == Some("id")
+                && mapping_value_of(&lines[cursor])
+                    .map(matches)
+                    .unwrap_or(false)
+        });
+        if inline || indented {
+            return Some((start, end));
+        }
+    }
+    None
+}
+
+/// key_line 所属块结束的位置。
+fn block_end(lines: &[String], key_line: usize, limit: usize, indent: usize) -> usize {
+    let mut end = key_line + 1;
+    let mut cursor = key_line + 1;
+    while cursor < limit {
+        match indent_of(&lines[cursor]) {
+            Some(value) if value > indent => {
+                end = cursor + 1;
+                cursor += 1;
+            }
+            Some(_) => break,
+            None => {
+                cursor += 1;
+            }
+        }
+    }
+    while end > key_line + 1 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    end
+}
+
+fn find_child_key(
+    lines: &[String],
+    range: (usize, usize),
+    parent_indent: usize,
+    key: &str,
+) -> Option<usize> {
+    (range.0..range.1).find(|&cursor| {
+        indent_of(&lines[cursor]) == Some(parent_indent + INDENT_STEP)
+            && mapping_key_of(&lines[cursor]) == Some(key)
+    })
+}
+
+fn load_lines(text: &str) -> Vec<String> {
+    text.replace('\r', "")
+        .lines()
+        .map(|line| line.trim_end().to_string())
+        .collect()
+}
+
+fn join_lines(lines: &[String]) -> String {
+    let mut output = lines.join("\n");
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output
+}
+
+fn splice_entry_config(
+    text: &str,
+    entry_id: &str,
+    entry_name: &str,
+    config: &Value,
+) -> Result<String, AppError> {
+    let mut lines = load_lines(text);
+    match find_entry(&lines, entry_id) {
+        Some(range) => {
+            let config_line = find_child_key(&lines, range, 0, "config");
+            match config_line {
+                Some(config_line) => {
+                    let indent = indent_of(&lines[config_line]).unwrap_or(INDENT_STEP);
+                    let end = block_end(&lines, config_line, range.1, indent);
+                    let mut block = vec![format!("{}config:", " ".repeat(indent))];
+                    emit_yaml(config, indent + INDENT_STEP, &mut block)?;
+                    if value_is_empty_container(config) {
+                        block.truncate(1);
+                        block[0].push_str(" {}");
+                    }
+                    lines.splice(config_line..end.max(config_line + 1), block);
+                }
+                None => {
+                    let mut block = vec![format!("{}config:", " ".repeat(INDENT_STEP))];
+                    emit_yaml(config, INDENT_STEP * 2, &mut block)?;
+                    if value_is_empty_container(config) {
+                        block.truncate(1);
+                        block[0].push_str(" {}");
+                    }
+                    // 插在条目最后一行非空行后面。
+                    let mut insert_at = range.1;
+                    while insert_at > range.0 && lines[insert_at - 1].trim().is_empty() {
+                        insert_at -= 1;
+                    }
+                    lines.splice(insert_at..insert_at, block);
+                }
+            }
+        }
+        None => {
+            while lines
+                .last()
+                .map(|line| line.trim().is_empty())
+                .unwrap_or(false)
+            {
+                lines.pop();
+            }
+            // 没编辑过的模板是裸 flow 序列（[]），去掉它，让新条目成为数组内容。
+            if lines.len() == 1 && lines[0].trim() == "[]" {
+                lines.clear();
+            } else if lines
+                .last()
+                .map(|line| line.trim() == "[]")
+                .unwrap_or(false)
+            {
+                lines.pop();
+            }
+            let mut block = vec![
+                format!("- id: {entry_id}"),
+                format!("  name: {}", yaml_string(entry_name)),
+                String::from("  config:"),
+            ];
+            emit_yaml(config, INDENT_STEP * 2, &mut block)?;
+            if value_is_empty_container(config) {
+                block.truncate(3);
+                block[2].push_str(" {}");
+            }
+            if !lines.is_empty()
+                && !lines
+                    .last()
+                    .map(|line| line.trim().is_empty())
+                    .unwrap_or(false)
+            {
+                lines.push(String::new());
+            }
+            lines.extend(block);
+        }
+    }
+    Ok(join_lines(&lines))
+}
+
+fn value_is_empty_container(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+fn emit_yaml(value: &Value, indent: usize, out: &mut Vec<String>) -> Result<(), AppError> {
+    let pad = " ".repeat(indent);
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                let key = format!("{pad}{}:", yaml_key(key));
+                match item {
+                    Value::Object(nested) if !nested.is_empty() => {
+                        out.push(key);
+                        emit_yaml(item, indent + INDENT_STEP, out)?;
+                    }
+                    Value::Array(items) if !items.is_empty() => {
+                        out.push(key);
+                        emit_yaml(item, indent + INDENT_STEP, out)?;
+                    }
+                    _ => out.push(format!("{key} {}", yaml_scalar(item))),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::Object(map) if !map.is_empty() => {
+                        let mut first = true;
+                        for (key, nested) in map {
+                            let prefix = if first {
+                                format!("{pad}- {}:", yaml_key(key))
+                            } else {
+                                format!("{pad}  {}:", yaml_key(key))
+                            };
+                            first = false;
+                            match nested {
+                                Value::Object(inner) if !inner.is_empty() => {
+                                    out.push(prefix);
+                                    emit_yaml(nested, indent + INDENT_STEP * 2, out)?;
+                                }
+                                Value::Array(inner) if !inner.is_empty() => {
+                                    out.push(prefix);
+                                    emit_yaml(nested, indent + INDENT_STEP * 2, out)?;
+                                }
+                                _ => out.push(format!("{prefix} {}", yaml_scalar(nested))),
+                            }
+                        }
+                    }
+                    Value::Array(nested) if !nested.is_empty() => {
+                        out.push(format!("{pad}-"));
+                        emit_yaml(item, indent + INDENT_STEP, out)?;
+                    }
+                    _ => out.push(format!("{pad}- {}", yaml_scalar(item))),
+                }
+            }
+        }
+        _ => out.push(format!("{pad}{}", yaml_scalar(value))),
+    }
+    Ok(())
+}
+
+fn yaml_key(key: &str) -> String {
+    if key.is_empty() || !is_plain_scalar(key) {
+        double_quoted(key)
+    } else {
+        key.to_string()
+    }
+}
+
+fn yaml_scalar(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => yaml_string(text),
+        // 空集合必须还是集合：写成字符串会让 env / args 这类字段的 schema 校验失败。
+        Value::Object(map) if map.is_empty() => "{}".to_string(),
+        Value::Array(items) if items.is_empty() => "[]".to_string(),
+        _ => double_quoted(&value.to_string()),
+    }
+}
+
+fn yaml_string(text: &str) -> String {
+    if text.is_empty() {
+        return "\"\"".to_string();
+    }
+    if is_plain_scalar(text) && !looks_like_scalar_literal(text) {
+        text.to_string()
+    } else if text.contains('\n') || text.contains('\t') || text.contains('\\') {
+        double_quoted(text)
+    } else {
+        format!("'{}'", text.replace('\'', "''"))
+    }
+}
+
+fn looks_like_scalar_literal(text: &str) -> bool {
+    matches!(
+        text.to_ascii_lowercase().as_str(),
+        "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off"
+    ) || text.parse::<f64>().is_ok()
+}
+
+fn is_plain_scalar(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.trim() != text {
+        return false;
+    }
+    let first = text.chars().next().unwrap();
+    if "!&*|>%@`\"'#,[]{}?:- ".contains(first) {
+        // 前导 - 后面不是空格时合法，例如 -1。
+        let allowed_leading_dash = first == '-' && !text.starts_with("- ");
+        let allowed_leading_question = first == '?' && !text.starts_with("? ");
+        if !(allowed_leading_dash || allowed_leading_question) {
+            return false;
+        }
+    }
+    !text
+        .chars()
+        .any(|c| c.is_control() || c == '\n' || c == '\t')
+        && !text.contains(": ")
+        && !text.contains(" #")
+        && !text.contains('\'')
+        && !text.ends_with(':')
+        && !text.starts_with(' ')
+}
+
+fn double_quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| format!("\"{}\"", text.replace('"', "\\\"")))
+}
 
 const STATE_FILE_NAME: &str = "dsh_relay_state.json";
 const BASE_URL_FIELD: &str = "baseURL";
@@ -318,6 +1127,7 @@ fn observed_relay_base_url(
 ///
 /// 不只看账本：账本可能被上一版恢复失败时清掉，而文件里还留着中转地址——那种状态同样
 /// 需要退出时救回来，否则用户就一直卡在中转端口上（真实反馈过的问题）。
+#[allow(dead_code)] // 留给后续 UI / 测试用，别按未使用删掉。
 pub fn is_attached() -> bool {
     if read_snapshot().attached {
         return true;
@@ -335,6 +1145,7 @@ fn live_has_relay() -> Result<bool, String> {
 /// 账本里记着的原始地址（接管期间把原生配置回流数据库时用）。
 ///
 /// 不看 `attached`：接管标记丢了但账本条目还在的历史状态，也要拿它去修数据库里的中转地址。
+#[allow(dead_code)] // 留给后续 UI / 测试用，别按未使用删掉。
 pub fn recorded_original(provider_id: &str) -> Option<String> {
     ledger_original(&read_snapshot(), provider_id)
 }
@@ -470,7 +1281,7 @@ fn live_providers() -> Result<Vec<(String, LiveProvider)>, String> {
 }
 
 fn read_live_providers() -> Result<Vec<(String, LiveProvider)>, String> {
-    let state = dsh::read_native_state()
+    let state = read_native_state()
         .map_err(|error| format!("读取 DeepSeek Harness 配置失败: {error}"))?;
     Ok(state
         .providers
@@ -1069,7 +1880,7 @@ fn resolve_original(
     database_original(provider_id, database)
         .or_else(|| {
             entry_base_url(
-                &patch::backup_path(&dsh::get_patch_path()),
+                &backup_path(&primary_patch_path()),
                 source,
                 provider_id,
             )
@@ -1084,7 +1895,7 @@ fn resolve_original(
 fn database_original(provider_id: &str, database: Option<&Database>) -> Option<String> {
     let database = database?;
     let providers =
-        match database.get_all_providers(crate::app_config::AppType::DeepSeekHarness.as_str()) {
+        match database.get_all_providers(&crate::app_config::AppType::Dsh) {
             Ok(providers) => providers,
             Err(error) => {
                 log::warn!("[DSH-Relay] 读取数据库里的 DSH 供应商失败: {error}");
@@ -1101,8 +1912,8 @@ fn database_original(provider_id: &str, database: Option<&Database>) -> Option<S
 
 /// Harness 自己在 `$DSH_HOME/recovery/` 留的配置副本（新→旧）。
 fn recovery_original(provider_id: &str, source: NativeProviderSource) -> Option<String> {
-    let file_name = dsh::get_patch_path().file_name()?.to_owned();
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dsh::get_dsh_home().join("recovery"))
+    let file_name = primary_patch_path().file_name()?.to_owned();
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dsh_home().join("recovery"))
         .ok()?
         .filter_map(Result::ok)
         .map(|entry| entry.path().join(&file_name))
@@ -1128,11 +1939,11 @@ fn entry_base_url(
     if !path.is_file() {
         return None;
     }
-    let config = patch::read_entry_config(
+    let config = read_entry_config(
         path,
         match source {
-            NativeProviderSource::DeepSeek => patch::OFFICIAL_ENTRY_ID,
-            NativeProviderSource::PiAi => patch::PI_AI_ENTRY_ID,
+            NativeProviderSource::DeepSeek => OFFICIAL_ENTRY_ID,
+            NativeProviderSource::PiAi => PI_AI_ENTRY_ID,
         },
     )
     .ok()??;
@@ -1168,6 +1979,16 @@ pub async fn heal_on_startup(proxy_service: &ProxyService, database: &Database) 
                 // 开关必须写回 false：界面完全按服务端状态渲染，不能显示「开着」却没接管。
                 if let Err(error) = crate::settings::set_dsh_relay_enabled(false) {
                     log::warn!("[DSH-Relay] 写回 DSH 中转开关失败: {error}");
+                }
+                // attach 会先拉起共用的本地代理，再计算接管计划；失败时不能把一个
+                // 只为本轮自检启动、又没有其他路由用户的服务留在后台。
+                if !crate::mode::current::any_proxy()
+                    && !crate::settings::get_dsh_relay_flags().0
+                    && proxy_service.is_running().await
+                {
+                    if let Err(error) = proxy_service.stop().await {
+                        log::warn!("[DSH-Relay] 清理自检失败后遗留的本地代理失败: {error}");
+                    }
                 }
             }
         }
@@ -1277,73 +2098,91 @@ async fn ensure_running(proxy_service: &ProxyService) -> Result<ProxyStatus, Str
     Ok(status)
 }
 
-/// 只改 `baseURL`，其余字段（含注释、其它条目）由 patch 层原样保留。
+/// 只改 baseURL，其余字段（含注释、其它条目）由 patch 层原样保留。
+///
+/// 上游把同一份供应商表写进 web/desktop（以及已存在的 headless/acp），所以这里逐份改写：
+/// 只写其中一份会让跑在另一个 profile 里的 DSH 继续连原始地址。
 fn write_base_url(
     provider_id: &str,
     source: NativeProviderSource,
     base_url: &str,
 ) -> Result<(), String> {
-    let path = dsh::get_patch_path();
     let value = Value::String(base_url.to_string());
-    match source {
-        NativeProviderSource::DeepSeek => update_entry(
-            &path,
-            patch::OFFICIAL_ENTRY_ID,
-            patch::OFFICIAL_ENTRY_NAME,
-            |config| {
-                config.insert(BASE_URL_FIELD.to_string(), value);
-                Ok(())
-            },
-        ),
-        NativeProviderSource::PiAi => update_entry(
-            &path,
-            patch::PI_AI_ENTRY_ID,
-            patch::PI_AI_ENTRY_NAME,
-            |config| {
-                let providers = config
-                    .get_mut("providers")
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| {
-                        AppError::Config(
-                            "DeepSeek Harness 的 `llm-pi-ai` 条目缺少 providers 映射".to_string(),
-                        )
-                    })?;
-                let entry = providers
-                    .get_mut(provider_id)
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| {
-                        AppError::Config(format!(
-                            "DeepSeek Harness 的 `llm-pi-ai` 条目里没有供应商 `{provider_id}`"
-                        ))
-                    })?;
-                entry.insert(BASE_URL_FIELD.to_string(), value);
-                Ok(())
-            },
-        ),
+    let mut written = 0usize;
+    let mut last_error: Option<String> = None;
+    for path in relay_patch_paths() {
+        if !path.is_file() {
+            continue;
+        }
+        let result = match source {
+            NativeProviderSource::DeepSeek => update_entry(
+                &path,
+                OFFICIAL_ENTRY_ID,
+                OFFICIAL_ENTRY_NAME,
+                |config| {
+                    config.insert(BASE_URL_FIELD.to_string(), value.clone());
+                    Ok(true)
+                },
+            ),
+            NativeProviderSource::PiAi => update_entry(
+                &path,
+                PI_AI_ENTRY_ID,
+                PI_AI_ENTRY_NAME,
+                |config| {
+                    let Some(providers) = config.get_mut("providers").and_then(Value::as_object_mut)
+                    else {
+                        // 这份 profile 里没有 providers 映射：不涉及这个供应商。
+                        return Ok(false);
+                    };
+                    let Some(entry) = providers.get_mut(provider_id).and_then(Value::as_object_mut)
+                    else {
+                        return Ok(false);
+                    };
+                    entry.insert(BASE_URL_FIELD.to_string(), value.clone());
+                    Ok(true)
+                },
+            ),
+        };
+        match result {
+            Ok(true) => written += 1,
+            Ok(false) => {}
+            Err(error) => last_error = Some(error),
+        }
     }
+    if let Some(error) = &last_error {
+        log::warn!("[DSH-Relay] 供应商 {provider_id} 在部分 DSH profile 里改写失败: {error}");
+    }
+    if written == 0 {
+        return Err(last_error
+            .unwrap_or_else(|| format!("DeepSeek Harness 的 patch 层里没有供应商 {provider_id}")));
+    }
+    Ok(())
 }
 
-/// 读-改-写单条 patch 条目。与 `deepseek_harness_config` 里的私有实现同构：Harness 自己
-/// 也写这个文件，所以每次都重新读，只替换 CC Switch 拥有的子树。
+/// 读-改-写单条 patch 条目：Harness 自己也写这个文件，所以每次都重新读，只替换 CC Switch
+/// 拥有的子树。返回 false 表示这份 profile 里没有这条条目/供应商（跳过，不算失败）。
 fn update_entry(
-    path: &std::path::Path,
+    path: &Path,
     entry_id: &str,
     entry_name: &str,
-    mutate: impl FnOnce(&mut Map<String, Value>) -> Result<(), AppError>,
-) -> Result<(), String> {
-    let mut config = match patch::read_entry_config(path, entry_id) {
+    mutate: impl FnOnce(&mut Map<String, Value>) -> Result<bool, AppError>,
+) -> Result<bool, String> {
+    let mut config = match read_entry_config(path, entry_id) {
         Ok(Some(Value::Object(map))) => map,
         Ok(Some(_)) => {
             return Err(format!(
-                "DeepSeek Harness patch entry `{entry_id}` 不是 YAML 映射"
+                "DeepSeek Harness patch entry {entry_id} 不是 YAML 映射"
             ))
         }
-        Ok(None) => Map::new(),
-        Err(error) => return Err(format!("读取 patch 条目 `{entry_id}` 失败: {error}")),
+        Ok(None) => return Ok(false),
+        Err(error) => return Err(format!("读取 patch 条目 {entry_id} 失败: {error}")),
     };
-    mutate(&mut config).map_err(|error| error.to_string())?;
-    patch::write_entry_config(path, entry_id, entry_name, &Value::Object(config))
-        .map_err(|error| error.to_string())
+    if !mutate(&mut config).map_err(|error| error.to_string())? {
+        return Ok(false);
+    }
+    write_entry_config(path, entry_id, entry_name, &Value::Object(config))
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]

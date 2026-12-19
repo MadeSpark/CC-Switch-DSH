@@ -107,11 +107,17 @@ export function DshRelaySelfCheck({ enabled }: DshRelaySelfCheckProps) {
   const description =
     enabled && health && !busy && hasIssues ? (
       <div className="space-y-0.5">
-        {issues.map((code) => (
-          <div key={code} className="text-caption text-warning-text">
-            · {t(ISSUE_LABEL_KEYS[code])}
-          </div>
-        ))}
+        {issues.map((code) => {
+          // 后端只发上面这几个码；认不出的码原样显示，别把未知问题藏起来。
+          const key =
+            ISSUE_LABEL_KEYS[code as DshRelayIssueCode] ??
+            "dshRelay.selfCheck.issueUnknown";
+          return (
+            <div key={code} className="text-caption text-warning-text">
+              · {t(key, { code })}
+            </div>
+          );
+        })}
         {health.staleProviders.length > 0 ? (
           <div className="text-caption text-fg-3">
             {t("dshRelay.selfCheck.staleProviders", {

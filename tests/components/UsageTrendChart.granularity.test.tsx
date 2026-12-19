@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import { renderWithQueryClient as render } from "../utils/testQueryClient";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageTrendChart } from "@/components/usage/UsageTrendChart";
-import type { UsageGranularity } from "@/types/usage";
+import type { UsageGranularity } from "@/lib/usageRange";
 
 const useUsageTrendsMock = vi.hoisted(() => vi.fn());
 
@@ -43,18 +43,19 @@ const renderChart = (granularity: UsageGranularity) =>
   render(
     <UsageTrendChart
       range={{ preset: "7d" }}
-      rangeLabel="7d"
+      metric="tokens"
       granularity={granularity}
       refreshIntervalMs={0}
     />,
   );
 
 // recharts 3 把刻度文字渲染到独立的 z-index 图层，不在 .recharts-xAxis 下；
-// tooltip 未激活时图里唯一的日期文字就是 X 轴刻度。
+// tooltip 未激活时图里唯一带日期/时间的文字就是 X 轴刻度（子日粒度写「时:分」，
+// 跨天换日与 1d 写「月/日」）。
 const axisTicks = (container: HTMLElement) =>
   [...container.querySelectorAll("svg text")]
     .map((node) => node.textContent ?? "")
-    .filter((text) => text.includes("/"));
+    .filter((text) => text.includes("/") || text.includes(":"));
 
 describe("UsageTrendChart granularity", () => {
   beforeEach(() => {
@@ -74,7 +75,7 @@ describe("UsageTrendChart granularity", () => {
     );
   });
 
-  it.each(["10m", "30m", "1h", "12h"] as const)(
+  it.each(["10m", "30m", "1h", "6h", "12h"] as const)(
     "renders hour:minute axis labels for %s",
     (granularity) => {
       const { container } = renderChart(granularity);

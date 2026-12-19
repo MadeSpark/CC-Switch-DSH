@@ -7,19 +7,20 @@ import {
 } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { FormProvider, useForm } from "react-hook-form";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ClaudeStackModelsField,
   createClaudeStackModelRow,
   type ClaudeStackModelRow,
 } from "@/components/providers/forms/ClaudeStackModelsField";
-import { Form } from "@/components/ui/form";
-import type { ModelPreset } from "@/lib/modelPresets";
+import type { ModelPreset, ModelPresetParams } from "@/lib/modelPresets";
 
+// 预设数据直接用固定值喂给表单：这里测的是「表单怎么把预设写进 Stack 模型行」，
+// 数据获取链路由设置页和 useModelPresets 自己的用例覆盖。
 const presetStore = vi.hoisted(() => ({
   presets: [] as ModelPreset[],
-  generic: {},
+  generic: {} as ModelPresetParams,
 }));
 
 vi.mock("@/hooks/useModelPresets", () => ({
@@ -43,7 +44,7 @@ const INITIAL_ROWS = [createClaudeStackModelRow({ model: "claude-a" })];
 
 const FormShell = ({ children }: PropsWithChildren) => {
   const form = useForm();
-  return <Form {...form}>{children}</Form>;
+  return <FormProvider {...form}>{children}</FormProvider>;
 };
 
 function renderStackField() {

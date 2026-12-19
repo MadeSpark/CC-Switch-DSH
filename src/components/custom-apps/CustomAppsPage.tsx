@@ -38,7 +38,12 @@ type DialogState = { mode: "create" } | { mode: "edit"; app: CustomApp } | null;
  * 自定义应用（聚合路由）全局页：每个应用一张卡片 —— 图标、名称、API 地址、
  * 打码的 API Key、聚合模型预览。API 地址按当前代理端口现拼，路由没开就提示先启动。
  */
-export function CustomAppsPage() {
+interface CustomAppsPageProps {
+  /** 点「管理供应商」时切到该应用的供应商页（由 App.tsx 处理视图切换）。 */
+  onOpenProviders?: (id: string) => void;
+}
+
+export function CustomAppsPage({ onOpenProviders }: CustomAppsPageProps = {}) {
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomApp | null>(null);
@@ -89,6 +94,11 @@ export function CustomAppsPage() {
                 onRegenerateKey={() =>
                   regenerateMutation.mutate({ id: app.id })
                 }
+                onOpenProviders={
+                  onOpenProviders
+                    ? () => onOpenProviders(app.id)
+                    : undefined
+                }
               />
             ))
           )}
@@ -136,12 +146,14 @@ function CustomAppCard({
   onEdit,
   onDelete,
   onRegenerateKey,
+  onOpenProviders,
 }: {
   app: CustomApp;
   regenerating: boolean;
   onEdit: () => void;
   onDelete: () => void;
   onRegenerateKey: () => void;
+  onOpenProviders?: () => void;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -198,6 +210,13 @@ function CustomAppCard({
             regenerating={regenerating}
             onRegenerate={onRegenerateKey}
           />
+          {onOpenProviders ? (
+            <Button variant="neutral" size="compact" onClick={onOpenProviders}>
+              {t("customApps.manageProviders", {
+                defaultValue: "管理供应商",
+              })}
+            </Button>
+          ) : null}
           <CustomAppModels appId={app.id} enabled={expanded} />
         </div>
       ) : null}
