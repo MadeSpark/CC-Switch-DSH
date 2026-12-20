@@ -753,21 +753,12 @@ function TrendPieTooltip({
 }
 
 const PIE_CHART_SIZE = { width: 152, height: 132 } as const;
-const PIE_LEGEND_MIN_COLUMN_WIDTH = 220;
-const PIE_LEGEND_COLUMN_GAP = 16;
-
-/** 保持现有列数不变，但让模型按列优先排列：1 3 / 2 4。 */
-export function getPieLegendRowCount(itemCount: number, containerWidth: number) {
-  if (itemCount <= 0) return 1;
-  const width = Number.isFinite(containerWidth) ? containerWidth : 0;
-  const columns = Math.max(
-    1,
-    Math.floor(
-      (width + PIE_LEGEND_COLUMN_GAP) /
-        (PIE_LEGEND_MIN_COLUMN_WIDTH + PIE_LEGEND_COLUMN_GAP),
-    ),
-  );
-  return Math.max(1, Math.ceil(itemCount / columns));
+/** 模型图例固定两列并按列优先填充：4 项为 1 3 / 2 4，8 项为 1 5 / 2 6 / 3 7 / 4 8。 */
+export function getPieLegendLayout(itemCount: number) {
+  const count = Math.max(0, Math.floor(itemCount));
+  if (count === 0) return { rows: 1, columns: 1 };
+  const columns = Math.min(2, count);
+  return { rows: Math.ceil(count / columns), columns };
 }
 
 /** 饼图只读取区间内的模型汇总，不发送时间粒度，也不依赖趋势桶。 */
@@ -792,7 +783,6 @@ function UsageTrendPie({
   const prefersReducedMotion = usePrefersReducedMotion();
   const { money } = useMoneyFormat();
   const { tokensShort } = useTokenFormat();
-  const [legendRef, legendWidth] = useContainerWidth<HTMLUListElement>();
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const dateLocale = getLocaleFromLanguage(language);
   const {
@@ -884,7 +874,7 @@ function UsageTrendPie({
     );
   }
 
-  const legendRows = getPieLegendRowCount(slices.length, legendWidth);
+  const legendLayout = getPieLegendLayout(slices.length);
 
   return (
     <div
@@ -943,12 +933,12 @@ function UsageTrendPie({
         </div>
       </div>
       <ul
-        ref={legendRef}
         data-testid="usage-trend-pie-legend"
         aria-label={metricLabel}
-        className="m-0 grid max-h-[132px] min-w-0 flex-1 list-none grid-flow-col grid-cols-[repeat(auto-fit,minmax(220px,1fr))] content-start gap-x-4 gap-y-1 overflow-y-auto p-0 pe-1 text-caption"
+        className="m-0 grid min-w-0 flex-1 list-none grid-flow-col content-start gap-x-4 gap-y-1 p-0 pe-1 text-caption"
         style={{
-          gridTemplateRows: `repeat(${legendRows}, minmax(0, auto))`,
+          gridTemplateRows: `repeat(${legendLayout.rows}, minmax(0, auto))`,
+          gridTemplateColumns: `repeat(${legendLayout.columns}, minmax(0, 1fr))`,
         }}
       >
         {slices.map((slice) => {
@@ -971,10 +961,10 @@ function UsageTrendPie({
                 className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
                 style={{ background: slice.color }}
               />
-              <span className="min-w-0 truncate text-fg-2">
-                {name}{" "}
+              <span className="min-w-0 truncate text-fg-2">{name}</span>{" "}
+              <span className="shrink-0">
                 <span className="font-medium text-fg-1">{shareLabel}</span>{" "}
-                <span className="text-fg-3">({valueLabel})</span>
+                <span className="ms-1 text-fg-3">({valueLabel})</span>
               </span>
             </li>
           );

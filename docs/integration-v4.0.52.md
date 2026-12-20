@@ -343,7 +343,7 @@ Combos 不是漏 key 或字体：`assetPresets` 在 zh、zh-TW、en、ja、ko、
 ### 13.2 模型占比图例与切换范围加载态
 
 - 图例文本改为 `模型名称 百分比 (精确值)`，百分比与括号间增加一个空格；`title` 同步一致。
-- 保持现有列数，`UsageTrendChart` 通过 `useContainerWidth` 量图例宽度，按 `220px` 最小列宽和 `16px` 列间距计算行数，`grid-flow-col` 按列优先排列；4 项为 `1 3 / 2 4`，5 项为 `1 4 / 2 5 / 3`。无头渲染实际组件（图例宽 516px、5 项）实测左列 y=111/133/155、右列 y=111/133，截图 `ccs/_mac-build/usage-pie-legend-column-major.png`。
+- 保持现有列数，`UsageTrendChart` 通过 `useContainerWidth` 量图例宽度，按 `220px` 最小列宽和 `16px` 列间距计算行数，`grid-flow-col` 按列优先排列；4 项为 `1 3 / 2 4`，5 项为 `1 4 / 2 5 / 3`。无头渲染实际组件（图例宽 516px、5 项）实测左列 y=111/133/155、右列 y=111/133，截图 `ccs/_mac-build/usage-pie-legend-column-major.png`。 后续修正：此 220px 自适应在较窄图例会退化为一列，已由第 16 节的固定两列列优先实现替代，以下为当时验证记录。
 - 修复切换时间范围时旧数据先显示：`useModelStats` 的 `keepPreviousData` 让 `isLoading` 在范围切换时仍为 false，旧饼图先按新范围 key 重播动画。现在 `isLoading || isPlaceholderData` 都渲染加载态，只有真实新范围数据返回后才绘制饼图和图例；同一范围的定时刷新不会清空已有图。
 - 验证：`UsageTrendChart` 6 个测试套件 50/50 通过，其中饼图 10 项（含 placeholder 加载回归，断言加载态存在、旧饼图和旧图例均不渲染）；`tsc --noEmit` 通过；`vite build` 退出码 0。
 
@@ -402,3 +402,27 @@ Combos 不是漏 key 或字体：`assetPresets` 在 zh、zh-TW、en、ja、ko、
 - 最终可执行文件：`ccs/_mac-build/cc-switch-4.0.52-dsh.7-selective-import-export.exe`，59,757,568 字节，SHA-256 `C525C4A3321A79AB393D5C288B8DA08DD3EC60B314ADF05AE3E72F2B732AFF99`。
 - 部署前备份上一版安装文件：`ccs/_mac-build/cc-switch-before-selective-import-export-20261219-0102.bak`，SHA-256 `8006E9321BCBB475FF5B77A626638C307ABF0041A74E447DDA4480B920DB1D8D`，与替换前 `D:/Tools/CCSwitch/cc-switch.exe` 一致。
 - 已替换 `D:/Tools/CCSwitch/cc-switch.exe` 并复算 SHA-256 为 `C525C4A3321A79AB393D5C288B8DA08DD3EC60B314ADF05AE3E72F2B732AFF99`。应用于 01:02:46 重启（`=== CC Switch v4.0.52-dsh.1 started ===`），01:02:47 记录静默启动主窗口已隐藏；GUI 与 `--mcp-control` helper 进程均运行中，01:02 启动段筛选 ERROR/WARN/panic 为 0 条。本轮只改前端、本地化和文档并重新构建可执行文件，未创建 git commit 或 push。
+
+
+## 16. 模型占比图例固定两列（2026-12-20 追加，修正 dsh.4 的误读）
+
+### 16.1 根因与实现
+
+- 4.0.52-dsh.3 的图例按 `minmax(220px, 1fr)` 与宽度推导列数，容器稍窄便退化为单列长条；4.0.52-dsh.4 又将其误解为“两排”，宽屏四列反而偏离“两列竖排”的原意。最终要求是：固定两列，每列从上到下填满，行数为 `ceil(模型数 / 2)`。
+- `UsageTrendChart.tsx` 的 `getPieLegendLayout(itemCount)` 不再依赖容器宽度：零项为 1×1，一项为 1×1，其余固定 `columns=2`、`rows=ceil(count/2)`。`ul` 保留 `grid-flow-col` 列优先并内联设置行列；DOM 保持模型用量排名，不重排数据或改变降序规则。
+- 四类检查点：4 项为 `1 3 / 2 4`，5 项为 `1 4 / 2 5 / 3`，8 项为 `1 5 / 2 6 / 3 7 / 4 8`，10 项为两列五行；奇数项右侧末行留空。两列等宽，各占约一半图例宽度，第二列位于右侧余白区域。
+- 图例项保留「名称可截断、数值后缀不收缩」：色块、名称、比例与精确值分别布局，名称仅在自己空间不足时省略；比例与括号之间保留字面空格并给括号加 `ms-1`，视觉与复制文本都有间距。
+
+### 16.2 回归与真实浏览器验证
+
+- `tests/components/UsageTrendChart.pie.test.tsx` **11/11 通过**：覆盖 0/1/2/3/4/5/8/10 项的固定两列与平衡行数；八项渲染断言 `grid-flow-col`、4 行 × 2 列，并保持完整 DOM 排名；检查比例/括号后缀及 `ms-1`。
+- `tsc --noEmit` 退出 0；`pnpm run build:renderer` 退出 0，生成新的 `UsageTrendChart-Bs5LwiAo.js`。实际编译区块含无宽度参数的 `getPieLegendLayout` 行列内联样式、`grid-flow-col`、独立截断名和 `ms-1`。
+- 系统 Chrome 无头实测编译 CSS + 八项实际尺寸：图例 `[x180,y140,w976,h84]`，computed columns `478px 478px`、rows `18px ×4`、flow `column`；排名 1/2/3/4 在左列 x=180、y=140/162/184/206，排名 5/6/7/8 在右列 x=674、同四行；全部数值后缀位于各自列内、无名称截断，截图 `ccs/_mac-build/usage-pie-legend-two-column.png`。
+
+### 16.3 本机构建与替换验证
+
+- Windows release 重新构建成功（`cargo build --release --offline --jobs 2 --features tauri/custom-protocol`，`CARGO_HOME=ccs/_cargo-home`，`TEMP/TMP` 指向工作区 `_tmp-dsh5`，日志 `ccs/_mac-build/tauri-build-dsh5-two-column.log`，`Finished release profile [optimized] target(s) in 22m 41s`）；版本号同步为 `4.0.52-dsh.5`。
+- 候选可执行文件：`ccs/cc-switch-4.0.52/src-tauri/target/release/cc-switch.exe`，59,853,312 字节，SHA-256 `CBE908866C143DA156F8148826D0FF3FE1B7E684EF6B13BF88129F82A0F8EFE1`，FileVersion/ProductVersion 均为 `4.0.52-dsh.5`；已复制到 `ccs/release-v4.0.52-dsh.5/cc-switch.exe`。
+- 部署前备份：旧 dsh.4 exe `D:/Tools/CCSwitch/cc-switch.exe.4.0.52-dsh.4.pre-dsh5.20261220-0152.bak` 与当时安装一致（SHA-256 `0411EC2A3CA973498F74F03454D3F76EF5DABAA9A195934409282C74F77216D5`）；SQLite 在线备份 API 生成 `ccs/_deploy-backups/pre-dsh5-20261220-0152/cc-switch.db`，`quick_check=ok`。
+- 仅停止路径核对过的旧进程 PID 29788（`--mcp-control`）与 65420（GUI），替换并复算安装文件 SHA-256 与候选一致。新 GUI PID 33860、helper PID 25120 均正常响应；helper 的父进程仍为 DSH 36868。
+- 共享只读启动日志最后一段记录 `=== CC Switch v4.0.52-dsh.5 started ===`，启动后 ERROR/WARN/panic 均为 0。实库 `quick_check=ok`，供应商行数 43 与部署前备份一致；本轮只改模型图例展示与版本/文档，未改路由或中转开关，未创建 git commit 或 push。

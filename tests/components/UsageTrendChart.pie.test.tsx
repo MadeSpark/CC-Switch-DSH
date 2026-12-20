@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UsageTrendChart,
   buildUsageTrendPieSlices,
-  getPieLegendRowCount,
+  getPieLegendLayout,
   type UsageTrendPieStatLike,
 } from "@/components/usage/UsageTrendChart";
 
@@ -68,13 +68,16 @@ const STATS: UsageTrendPieStatLike[] = [
   },
 ];
 
-describe("getPieLegendRowCount", () => {
-  it("keeps the current column count while filling columns top to bottom", () => {
-    expect(getPieLegendRowCount(4, 640)).toBe(2);
-    expect(getPieLegendRowCount(5, 640)).toBe(3);
-    expect(getPieLegendRowCount(4, 400)).toBe(4);
-    expect(getPieLegendRowCount(6, 900)).toBe(2);
-    expect(getPieLegendRowCount(0, 640)).toBe(1);
+describe("getPieLegendLayout", () => {
+  it("always uses at most two columns and balances their rows", () => {
+    expect(getPieLegendLayout(0)).toEqual({ rows: 1, columns: 1 });
+    expect(getPieLegendLayout(1)).toEqual({ rows: 1, columns: 1 });
+    expect(getPieLegendLayout(2)).toEqual({ rows: 1, columns: 2 });
+    expect(getPieLegendLayout(3)).toEqual({ rows: 2, columns: 2 });
+    expect(getPieLegendLayout(4)).toEqual({ rows: 2, columns: 2 });
+    expect(getPieLegendLayout(5)).toEqual({ rows: 3, columns: 2 });
+    expect(getPieLegendLayout(8)).toEqual({ rows: 4, columns: 2 });
+    expect(getPieLegendLayout(10)).toEqual({ rows: 5, columns: 2 });
   });
 });
 
@@ -184,11 +187,15 @@ describe("UsageTrendChart pie", () => {
     expect(rows.map((row) => row.getAttribute("title"))).toEqual(
       rows.map((row) => row.textContent),
     );
-    expect(legend).toHaveClass(
-      "grid-cols-[repeat(auto-fit,minmax(220px,1fr))]",
-    );
     expect(legend).toHaveClass("grid-flow-col");
     expect(legend.style.gridTemplateRows).toBe("repeat(2, minmax(0, auto))");
+    expect(legend.style.gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
+    expect(legend.querySelector("li > span:last-child")?.textContent).toBe(
+      "80% (800)",
+    );
+    expect(
+      legend.querySelector("li > span:last-child > span:last-child"),
+    ).toHaveClass("ms-1");
 
     // 趋势查询被禁用，粒度显式置空；饼图只读不带 granularity 的模型汇总。
     const trendOptions = usageMocks.trends.mock.lastCall?.[2];
@@ -199,6 +206,45 @@ describe("UsageTrendChart pie", () => {
     expect(modelOptions).not.toHaveProperty("granularity");
     expect(container.querySelector(".recharts-area")).toBeNull();
     expect(container.querySelector(".recharts-bar-rectangle")).toBeNull();
+  });
+
+  it("lays eight models out in two columns and four column-major rows", () => {
+    usageMocks.models.mockReturnValue({
+      data: Array.from({ length: 8 }, (_, index) => ({
+        model: `model-${index + 1}`,
+        totalTokens: 800 - index * 50,
+        requestCount: 8 - index,
+        totalCost: "0.10",
+      })),
+      isLoading: false,
+    });
+    render(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="tokens"
+        chartType="pie"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const legend = screen.getByTestId("usage-trend-pie-legend");
+    expect(legend).toHaveClass("grid-flow-col");
+    expect(legend.style.gridTemplateRows).toBe("repeat(4, minmax(0, auto))");
+    expect(legend.style.gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
+    expect(
+      [...legend.querySelectorAll("li > span:nth-child(2)")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual([
+      "model-1",
+      "model-2",
+      "model-3",
+      "model-4",
+      "model-5",
+      "model-6",
+      "model-7",
+      "model-8",
+    ]);
   });
 
   it("shows loading instead of previous-range placeholder data while switching ranges", () => {
