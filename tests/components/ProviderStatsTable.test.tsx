@@ -93,6 +93,14 @@ describe("ProviderStatsTable", () => {
     expect(speedCell(rows[0])).toHaveTextContent("≈100tok/s");
     expect(speedCell(rows[1])).toHaveTextContent("92tok/s");
     expect(speedCell(rows[1])).not.toHaveTextContent("≈");
+    const table = screen.getByRole("table");
+    const widths = Array.from(table.querySelectorAll("col")).map((col) =>
+      Number.parseFloat(col.style.width),
+    );
+    expect(table).toHaveClass("table-fixed");
+    expect(widths).toEqual([436, 64, 76, 82, 72, 76, 86, 68]);
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBe(960);
+    expect(screen.getByTitle("Mixed")).toHaveClass("block", "truncate");
   });
 
   it("sorts by requests and replaces average latency with speed", () => {

@@ -426,3 +426,27 @@ Combos 不是漏 key 或字体：`assetPresets` 在 zh、zh-TW、en、ja、ko、
 - 部署前备份：旧 dsh.4 exe `D:/Tools/CCSwitch/cc-switch.exe.4.0.52-dsh.4.pre-dsh5.20261220-0152.bak` 与当时安装一致（SHA-256 `0411EC2A3CA973498F74F03454D3F76EF5DABAA9A195934409282C74F77216D5`）；SQLite 在线备份 API 生成 `ccs/_deploy-backups/pre-dsh5-20261220-0152/cc-switch.db`，`quick_check=ok`。
 - 仅停止路径核对过的旧进程 PID 29788（`--mcp-control`）与 65420（GUI），替换并复算安装文件 SHA-256 与候选一致。新 GUI PID 33860、helper PID 25120 均正常响应；helper 的父进程仍为 DSH 36868。
 - 共享只读启动日志最后一段记录 `=== CC Switch v4.0.52-dsh.5 started ===`，启动后 ERROR/WARN/panic 均为 0。实库 `quick_check=ok`，供应商行数 43 与部署前备份一致；本轮只改模型图例展示与版本/文档，未改路由或中转开关，未创建 git commit 或 push。
+
+## 17. 柱状图入场动画与用量统计表自适应（2026-12-28 追加，4.0.52-dsh.6）
+
+### 17.1 柱状图只播一次入场
+
+- 实时到账刷新时 Recharts 会替换柱子 DOM；此前 CSS 对每个新挂载的 `.usage-trend-bar` 播放入场，且动画身份包含模型系列数量，系列数随刷新变化时整图重播。
+- 现在动画资格由每张图首次真正挂载的柱子读取一次，首根柱子挂载后按动画身份记为已播放；同一区间、同一筛选下后续新柱子直接显示最终高度。动画身份保留图表类型、指标、时间粒度、时间范围及筛选，不再包含会随刷新变化的系列数。
+- 非偏好减少动态时只对 `data-entrance="true"` 的首批柱子应用原上升动画与错峰延迟；已挂载且正在播的柱不会因实时刷新被中途撤销。测试覆盖首次播放、刷新不重播、切换筛选重播及减少动态。
+
+### 17.2 统计表随容器宽度伸缩
+
+- 请求日志、模型统计和供应商统计不再用 `w-max min-w-full` 让长名称决定整张表的固有宽度，改为 `table-fixed`、`colgroup` 与共享 `getUsageTableColumnWidths`。
+- 请求日志默认列基准宽：时间 82、应用 92、供应商 68、模型 88、成本 70、新增输入 76、输出 56、缓存读取 60、缓存写入 64、命中率 70、速度 82、首字 56、耗时 60、状态码 52 像素；供应商与模型以 1:3 权重吸收余量。模型、供应商统计的名称列吸收余量，其余数值列保持基准。
+- 面板宽于最小宽度时表格铺满面板，过长应用名、供应商名、模型名在本列内省略并通过 `title`/无障碍文本保留全名；只有最小宽度仍超过面板时，滚动被限制在表格容器内部。
+- `tests/components/usageTable.test.ts` 新增 7 项纯函数回归；三个统计表原有测试补充固定布局、列宽、截断及完整名称断言。
+
+### 17.3 验证
+
+- 本次相关 6 个测试文件 **51/51** 通过：`usageTable` 7、`RequestLogTable` 14、`ProviderStatsTable` 8、`ModelStatsTable` 4、`UsageTrendChart.animations` 7、`UsageTrendChart.pie` 11；`tsc --noEmit`、生产 `vite build`、`git diff --check` 通过。
+- 真实系统 Chrome 159 加载生产构建、React StrictMode 的实际组件：首次七根柱均播放；实时刷新两次后旧 DOM 节点全部被替换，新增柱的入场标记与运行中入场动画均为 0，无中途重播。
+- 请求日志默认十列：容器 950px 时完整铺满无横向滚动；800px 时完整铺满、无表头裁切，仅长应用全名与长模型名省略；720px 时表格保持 730px 最小宽度，仅容器内横向滚动 44px。全部十五列在 1020px 时完整显示。
+- 模型与供应商统计：950px 和 720px 均完整铺满无横向滚动；560px 时表格最小 616px，仅容器内滚动并截断长名称。视觉证据位于 `ccs/_layout-tests/usage-responsive/fixed-*.png` 与 `fixed-report.json`。
+- 全量 Vitest 仍有与本次无关的环境/UI 用例问题：CI Workflow 用例受 Windows 模拟 bash 与可执行路径影响；排除该文件后 399 个文件通过 392、七个未改动的 Apps/PiProviderForm/IconPicker 文件有 11 项超时。本次相关测试全部通过，未修改这些无关测试或生产模块。
+- 版本同步为 `4.0.52-dsh.6`，Windows MSI 数字版本 `4.0.52.6`。

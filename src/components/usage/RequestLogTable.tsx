@@ -31,10 +31,12 @@ import {
   parseFiniteNumber,
 } from "./format";
 import {
+  getUsageTableColumnWidths,
   stickyCol,
   usageTable,
   useElementWidth,
   useScrolledFromStart,
+  type UsageTableColumnSizing,
 } from "./usageTable";
 import { getUsageProviderLabel, usageProviderTitle } from "./providerLabel";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
@@ -160,6 +162,28 @@ const isSuccessStatus = (code: number) => code >= 200 && code < 300;
 const DEFAULT_COLUMNS = resolveRequestLogColumns(undefined);
 
 /**
+ * 各列随面板宽度取宽：时间与数值列保持固定基准，应用、供应商和模型
+ * 按权重分走余量。名称过长时在本列省略，悬停看全名；只有全部列的最小
+ * 宽度仍放不下时，表格才横向滚动。
+ */
+const COLUMN_SIZING: Record<RequestLogColumnId, UsageTableColumnSizing> = {
+  time: { base: 82 },
+  app: { base: 92 },
+  provider: { base: 68, grow: 1 },
+  model: { base: 88, grow: 3 },
+  cost: { base: 70 },
+  freshInput: { base: 76 },
+  output: { base: 56 },
+  cacheRead: { base: 60 },
+  cacheWrite: { base: 64 },
+  hitRate: { base: 70 },
+  speed: { base: 82 },
+  firstToken: { base: 56 },
+  duration: { base: 60 },
+  statusCode: { base: 52 },
+};
+
+/**
  * 单条请求的缓存命中率，口径与用量页「缓存命中率」相同：
  * 缓存命中 ÷（新增输入 + 缓存写入 + 缓存命中）。没有可缓存的输入时返回 null。
  */
@@ -246,6 +270,12 @@ export function RequestLogTable({
   // 固定列：左边有没有内容滚进固定列底下、第一列多宽（第二个贴左的列要让出这段）
   const [scrollRef, scrolled] = useScrolledFromStart<HTMLDivElement>();
   const [firstHeadRef, firstWidth] = useElementWidth<HTMLTableCellElement>();
+  const [measureRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
+  const columnWidths = getUsageTableColumnWidths(
+    columns.map((id) => COLUMN_SIZING[id]),
+    scrollerWidth,
+  );
+  const tableMinWidth = columnWidths.reduce((sum, width) => sum + width, 0);
 
   const logs = result?.data ?? [];
   const total = result?.total ?? 0;
@@ -443,9 +473,8 @@ export function RequestLogTable({
       RequestLogColumnId,
       ReactElement<{ className?: string; style?: CSSProperties }>
     > = {
-      // 时间、应用两列收紧到内容宽度（w-px），多出来的宽度留给后面的数值列
       time: (
-        <td className={cn(usageTable.td, "w-px")}>
+        <td className={usageTable.td}>
           <button
             type="button"
             className="rounded-[4px] text-start tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -471,9 +500,9 @@ export function RequestLogTable({
         </td>
       ),
       app: (
-        <td className={cn(usageTable.td, "w-px")}>
+        <td className={cn(usageTable.td, "overflow-hidden")}>
           <span
-            className="flex items-center gap-1.5"
+            className="flex min-w-0 items-center gap-1.5"
             title={appDisplayName(log.appType)}
           >
             {(() => {
@@ -488,20 +517,28 @@ export function RequestLogTable({
                 )
               );
             })()}
-            <span aria-hidden="true">{appShortName(log.appType)}</span>
+            <span aria-hidden="true" className="min-w-0 truncate">
+              {appShortName(log.appType)}
+            </span>
             <span className="sr-only">{appDisplayName(log.appType)}</span>
           </span>
         </td>
       ),
-      // 供应商、模型按内容取宽、不截断：放不下时整张表横向滚动，不把列挤到看不全
       provider: (
-        <td className={usageTable.td}>
-          <span title={usageProviderTitle(providerLabel)}>{provider}</span>
+        <td className={cn(usageTable.td, "overflow-hidden")}>
+          <span
+            className="block truncate"
+            title={usageProviderTitle(providerLabel)}
+          >
+            {provider}
+          </span>
         </td>
       ),
       model: (
-        <td className={cn(usageTable.td, usageTable.mono)}>
-          <span title={modelTitle}>{log.model}</span>
+        <td className={cn(usageTable.td, usageTable.mono, "overflow-hidden")}>
+          <span className="block truncate" title={modelTitle}>
+            {log.model}
+          </span>
         </td>
       ),
       freshInput: (
@@ -688,46 +725,54 @@ export function RequestLogTable({
 
   return (
     <div className="flex flex-col">
-      <div ref={scrollRef} className={usageTable.scroller}>
-        {/* 表格按内容取宽（w-max），至少铺满面板；比面板宽时在外层横向滚动，每列都完整显示 */}
-        <table
-          className={cn(usageTable.table, "w-max min-w-full")}
-          aria-label={t("usage.requestLogs")}
-        >
-          <thead>
-            <tr className={usageTable.headRow}>
-              {columns.map((id, index) => {
-                const pin = pinFor(id, "head");
-                return (
-                  <th
-                    key={id}
-                    ref={index === 0 ? firstHeadRef : undefined}
-                    className={cn(
-                      usageTable.th,
-                      usageTable.denseCell,
-                      groupBreaks.has(id) && usageTable.denseGroupGap,
-                      pin.className,
-                    )}
-                    style={pin.style}
-                  >
-                    {renderHeader(id)}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody ref={tbodyRef}>
-            {logs.length === 0 ? (
-              <tr>
-                <td colSpan={columns.length} className={usageTable.empty}>
-                  {t("usage.noData")}
-                </td>
+      <div ref={measureRef} className="w-full min-w-0">
+        <div ref={scrollRef} className={usageTable.scroller}>
+          {/* 列宽按面板实际宽度计算；长名称在本列内省略，不把数值列顶出面板 */}
+          <table
+            className={cn(usageTable.table, "w-full table-fixed")}
+            style={{ minWidth: tableMinWidth }}
+            aria-label={t("usage.requestLogs")}
+          >
+            <colgroup>
+              {columns.map((id, index) => (
+                <col key={id} style={{ width: columnWidths[index] }} />
+              ))}
+            </colgroup>
+            <thead>
+              <tr className={usageTable.headRow}>
+                {columns.map((id, index) => {
+                  const pin = pinFor(id, "head");
+                  return (
+                    <th
+                      key={id}
+                      ref={index === 0 ? firstHeadRef : undefined}
+                      className={cn(
+                        usageTable.th,
+                        usageTable.denseCell,
+                        groupBreaks.has(id) && usageTable.denseGroupGap,
+                        pin.className,
+                      )}
+                      style={pin.style}
+                    >
+                      {renderHeader(id)}
+                    </th>
+                  );
+                })}
               </tr>
-            ) : (
-              logs.map(renderRow)
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody ref={tbodyRef}>
+              {logs.length === 0 ? (
+                <tr>
+                  <td colSpan={columns.length} className={usageTable.empty}>
+                    {t("usage.noData")}
+                  </td>
+                </tr>
+              ) : (
+                logs.map(renderRow)
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <TablePagination

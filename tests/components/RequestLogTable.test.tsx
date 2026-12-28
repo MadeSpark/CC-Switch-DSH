@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithQueryClient as render } from "../utils/testQueryClient";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -373,6 +373,20 @@ describe("RequestLogTable", () => {
     expect(appCell).toHaveTextContent("Claude");
     expect(appShortName("claude-desktop")).toBe("Desktop");
     expect(appShortName("unknown-app")).toBe("unknown-app");
+    const table = screen.getByRole("table");
+    const widths = Array.from(table.querySelectorAll("col")).map((col) =>
+      Number.parseFloat(col.style.width),
+    );
+    expect(table).toHaveClass("table-fixed");
+    expect(widths).toEqual([82, 92, 125.5, 260.5, 70, 76, 56, 60, 82, 56]);
+    expect(screen.getByTitle("Kimi For Coding Plan Provider")).toHaveClass(
+      "truncate",
+    );
+    expect(screen.getByTitle("kimi-k2.6")).toHaveClass("truncate");
+    expect(
+      within(appCell).getByText("Claude", { selector: "span" }),
+    ).toHaveClass("min-w-0", "truncate");
+    expect(screen.getByText("Claude Code")).toHaveClass("sr-only");
   });
 
   it("shows fresh input net of both cache reads and cache writes", () => {

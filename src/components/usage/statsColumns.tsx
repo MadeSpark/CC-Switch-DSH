@@ -42,7 +42,7 @@ export function SortableHeader({
   const Icon = sort.direction === "asc" ? ArrowUp : ArrowDown;
   return (
     <th
-      className={cn(usageTable.th, className)}
+      className={cn(usageTable.th, usageTable.denseCell, className)}
       aria-sort={
         active
           ? sort.direction === "asc"
@@ -108,7 +108,11 @@ export function CacheHitRateCell({
   const known = stat.cacheableInputTokens > 0;
   return (
     <td
-      className={cn(usageTable.td, !known && usageTable.muted)}
+      className={cn(
+        usageTable.td,
+        usageTable.denseCell,
+        !known && usageTable.muted,
+      )}
       title={
         known
           ? t("usage.logColumns.hitRateTip", {
@@ -163,7 +167,7 @@ export function PerformanceHeaders(props: StatsSortProps) {
       <SortableHeader
         {...props}
         sortKey="successRate"
-        className={usageTable.groupGap}
+        className={usageTable.denseGroupGap}
       >
         {t("usage.successRate")}
       </SortableHeader>
@@ -211,10 +215,22 @@ export function PerformanceCells({
   const firstToken = exactFirstToken ?? estimatedFirstToken;
   return (
     <>
-      <td className={cn(usageTable.td, usageTable.groupGap)}>
+      <td
+        className={cn(
+          usageTable.td,
+          usageTable.denseCell,
+          usageTable.denseGroupGap,
+        )}
+      >
         {stat.successRate.toFixed(stat.successRate >= 99.95 ? 0 : 1)}%
       </td>
-      <td className={cn(usageTable.td, speed == null && usageTable.muted)}>
+      <td
+        className={cn(
+          usageTable.td,
+          usageTable.denseCell,
+          speed == null && usageTable.muted,
+        )}
+      >
         {speed == null ? (
           "—"
         ) : (
@@ -227,7 +243,13 @@ export function PerformanceCells({
           </>
         )}
       </td>
-      <td className={cn(usageTable.td, firstToken == null && usageTable.muted)}>
+      <td
+        className={cn(
+          usageTable.td,
+          usageTable.denseCell,
+          firstToken == null && usageTable.muted,
+        )}
+      >
         {estimatedFirstToken != null && "≈"}
         {firstToken ?? "—"}
       </td>

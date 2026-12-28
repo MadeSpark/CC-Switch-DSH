@@ -77,3 +77,48 @@ export function useElementWidth<T extends HTMLElement>() {
   }, [element]);
   return [setElement, width] as const;
 }
+
+/**
+ * 用量表的列宽：时间和数值列保持足够容纳内容的基准宽度，名称类列吸收余量。
+ * 容器窄于基准总和时才保留最低宽度并横向滚动，不再让长名称把所有列顶出面板。
+ */
+export interface UsageTableColumnSizing {
+  /** 完整展示内容所需的基准宽度（px） */
+  base: number;
+  /** 宽余量分配给可截断的名称列的相对权重；未设置时不参与分配 */
+  grow?: number;
+}
+
+export function getUsageTableColumnWidths(
+  columns: readonly UsageTableColumnSizing[],
+  availableWidth: number,
+  fallbackWidth = 960,
+): number[] {
+  if (columns.length === 0) return [];
+  const baseWidths = columns.map((column) =>
+    Math.max(0, Number.isFinite(column.base) ? column.base : 0),
+  );
+  const baseTotal = baseWidths.reduce((sum, width) => sum + width, 0);
+  const measured =
+    Number.isFinite(availableWidth) && availableWidth > 0
+      ? availableWidth
+      : fallbackWidth;
+  const tableWidth = Math.max(measured, baseTotal);
+  const extra = tableWidth - baseTotal;
+  if (extra === 0) return baseWidths;
+
+  const growth = columns.map((column) =>
+    column.grow != null && Number.isFinite(column.grow) && column.grow > 0
+      ? column.grow
+      : 0,
+  );
+  const growthTotal = growth.reduce((sum, weight) => sum + weight, 0);
+  if (growthTotal > 0) {
+    return baseWidths.map(
+      (width, index) => width + (extra * growth[index]) / growthTotal,
+    );
+  }
+  // 用户把所有可伸缩列都隐藏时，余量按基准宽度分摊，至少仍铺满面板。
+  if (baseTotal <= 0) return columns.map(() => tableWidth / columns.length);
+  return baseWidths.map((width) => width + (extra * width) / baseTotal);
+}

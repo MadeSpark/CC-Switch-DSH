@@ -335,4 +335,95 @@ describe("UsageTrendChart responsive width", () => {
       });
     }
   });
+
+  it("does not replay the entrance when live data replaces bar nodes or adds a model", () => {
+    const view = render(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="tokens"
+        chartType="bar"
+        refreshIntervalMs={0}
+      />,
+    );
+    const bars = () =>
+      Array.from(
+        view.container.querySelectorAll<SVGPathElement>(
+          '[data-testid="usage-trend-bar"]',
+        ),
+      );
+    const before = bars();
+    expect(before).toHaveLength(4);
+    expect(before.every((bar) => bar.dataset.entrance === "true")).toBe(true);
+
+    // A refetch in the same range returns fresh objects, larger values, and a
+    // third model. It is still the same live chart, not a new entrance. Recharts
+    // keys bars by geometry, so changed bars are genuinely new DOM nodes.
+    mocks.trends.mockReturnValue({
+      data: [
+        stat("2026-09-30T00:00:00Z", [
+          { model: "gpt-5", totalTokens: 180 },
+          { model: "claude-sonnet-4", totalTokens: 70 },
+          { model: "gemini-4", totalTokens: 30 },
+        ]),
+        stat("2026-10-01T00:00:00Z", [
+          { model: "gpt-5", totalTokens: 50 },
+          { model: "claude-sonnet-4", totalTokens: 130 },
+          { model: "gemini-4", totalTokens: 40 },
+        ]),
+      ],
+      isLoading: false,
+    });
+    view.rerender(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="tokens"
+        chartType="bar"
+        refreshIntervalMs={0}
+      />,
+    );
+    const after = bars();
+    const mountedAfterRefresh = after.filter((bar) => !before.includes(bar));
+    expect(after).toHaveLength(6);
+    expect(mountedAfterRefresh.length).toBeGreaterThanOrEqual(4);
+    // New nodes carry no entrance marker, so the CSS keyframes cannot start again.
+    expect(
+      mountedAfterRefresh.every((bar) => !bar.hasAttribute("data-entrance")),
+    ).toBe(true);
+    // Every changed value gets fresh geometry; a reused node keeps its
+    // completed animation, while all the new ones stay at their final height.
+    expect(new Set(after.map((bar) => bar.getAttribute("d"))).size).toBe(6);
+  });
+
+  it("replays the entrance only after the chart's filter identity changes", () => {
+    const view = render(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="tokens"
+        chartType="bar"
+        refreshIntervalMs={0}
+      />,
+    );
+    const before = Array.from(
+      view.container.querySelectorAll<SVGPathElement>(
+        '[data-testid="usage-trend-bar"]',
+      ),
+    );
+    view.rerender(
+      <UsageTrendChart
+        range={{ preset: "7d" }}
+        metric="tokens"
+        chartType="bar"
+        appType="claude"
+        refreshIntervalMs={0}
+      />,
+    );
+    const after = Array.from(
+      view.container.querySelectorAll<SVGPathElement>(
+        '[data-testid="usage-trend-bar"]',
+      ),
+    );
+    expect(after).toHaveLength(4);
+    expect(after.every((bar) => !before.includes(bar))).toBe(true);
+    expect(after.every((bar) => bar.dataset.entrance === "true")).toBe(true);
+  });
 });

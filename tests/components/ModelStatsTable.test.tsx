@@ -58,6 +58,14 @@ describe("ModelStatsTable", () => {
     expect(modelOrder()).toEqual(["many", "some", "few"]);
     expect(header(/usage.requests/)).toHaveAttribute("aria-sort", "descending");
     expect(header(/usage.tokens/)).not.toHaveAttribute("aria-sort");
+    const table = screen.getByRole("table");
+    const widths = Array.from(table.querySelectorAll("col")).map((col) =>
+      Number.parseFloat(col.style.width),
+    );
+    expect(table).toHaveClass("table-fixed");
+    expect(widths).toEqual([436, 64, 76, 82, 72, 76, 86, 68]);
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBe(960);
+    expect(screen.getByTitle("many")).toHaveClass("block", "truncate");
   });
 
   it("sorts by the clicked column and flips on a second click", () => {

@@ -563,8 +563,22 @@ function roundedTopBarPath(
  */
 function AnimatedUsageTrendBar({
   barCount,
+  animateEntrance,
+  onEntrancePlayed,
   ...shape
-}: UsageTrendBarShapeProps & { barCount: number }) {
+}: UsageTrendBarShapeProps & {
+  barCount: number;
+  animateEntrance: boolean;
+  onEntrancePlayed: () => void;
+}) {
+  // Recharts 会在数值变化时换掉柱子的 DOM 节点。入场资格只在节点首次挂载时读取：
+  // 同一张图刷新出来的新节点直接显示最终高度，不继承旧节点的动画，也不会重新播放入场。
+  const [playsEntrance] = useState(animateEntrance);
+  // 宽度测量完成、第一根柱子真正挂载后才把本图的入场资格记为已使用。
+  // 父组件首次 effect 早于 ResponsiveContainer 给出宽度，不能在那里提前记。
+  useEffect(() => {
+    if (playsEntrance) onEntrancePlayed();
+  }, [onEntrancePlayed, playsEntrance]);
   const x = Number(shape.x);
   const y = Number(shape.y);
   const width = Number(shape.width);
@@ -597,6 +611,7 @@ function AnimatedUsageTrendBar({
   return (
     <path
       className="usage-trend-bar"
+      data-entrance={playsEntrance ? "true" : undefined}
       data-testid="usage-trend-bar"
       data-animation-index={index}
       data-animation-delay={delayMs}
@@ -1122,7 +1137,8 @@ export function UsageTrendChart({
   const hasCacheCreation =
     metric === "tokens" &&
     chartData.some((point) => point.cacheCreationTokens !== 0);
-  // 仅在筛选、系列数或时间分桶变化时重播；同区间内实时到账的数据不重播。
+  // 仅在筛选、指标、图表类型或时间分桶变化时重播；同区间内实时到账的数据不重播。
+  // 系列数可能随一次刷新增减，不能拿它当动画身份，否则整张图会被换掉重播。
   const chartAnimationKey = [
     chartType,
     metric,
@@ -1134,16 +1150,24 @@ export function UsageTrendChart({
     appType ?? "",
     providerName ?? "",
     model ?? "",
-    modelSeries.length,
   ].join("|");
+  // 第一根柱子挂载后记下这张图的身份。后续刷新只让新挂载的柱子拿到 false；
+  // 已经挂载的柱子保留挂载时读到的资格，正在播的入场动画不会被中途撤掉。
+  const entrancePlayedKeyRef = useRef<string | null>(null);
+  const animateEntrance = entrancePlayedKeyRef.current !== chartAnimationKey;
+  const markEntrancePlayed = useCallback(() => {
+    entrancePlayedKeyRef.current = chartAnimationKey;
+  }, [chartAnimationKey]);
   const renderUsageBarShape = useCallback(
     (shapeProps: unknown) => (
       <AnimatedUsageTrendBar
         {...(shapeProps as UsageTrendBarShapeProps)}
         barCount={chartRows.length}
+        animateEntrance={animateEntrance}
+        onEntrancePlayed={markEntrancePlayed}
       />
     ),
-    [chartRows.length],
+    [chartRows.length, animateEntrance, markEntrancePlayed],
   );
 
   // 单指标：图只画指标条选中的那一个，单 Y 轴，标题和 tooltip 跟着走。

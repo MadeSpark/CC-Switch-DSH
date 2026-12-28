@@ -3,12 +3,13 @@ import { useTranslation } from "react-i18next";
 import { useModelStats } from "@/lib/query/usage";
 import { TablePagination, useClientPagination } from "./TablePagination";
 import { cn } from "@/lib/utils";
+import { fmtInt, getLocaleFromLanguage, getResolvedLang } from "./format";
 import {
-  fmtInt,
-  getLocaleFromLanguage,
-  getResolvedLang,
-} from "./format";
-import { usageTable } from "./usageTable";
+  getUsageTableColumnWidths,
+  usageTable,
+  useElementWidth,
+  type UsageTableColumnSizing,
+} from "./usageTable";
 import {
   CacheHitRateCell,
   CacheHitRateHeader,
@@ -29,6 +30,17 @@ interface ModelStatsTableProps {
   refreshIntervalMs: number;
 }
 
+const COLUMN_SIZING: readonly UsageTableColumnSizing[] = [
+  { base: 92, grow: 1 },
+  { base: 64 },
+  { base: 76 },
+  { base: 82 },
+  { base: 72 },
+  { base: 76 },
+  { base: 86 },
+  { base: 68 },
+];
+
 export function ModelStatsTable({
   range,
   appType,
@@ -40,6 +52,9 @@ export function ModelStatsTable({
   const { money, moneyTitle } = useMoneyFormat();
   const { tokens } = useTokenFormat();
   const locale = getLocaleFromLanguage(getResolvedLang(i18n));
+  const [scrollerRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
+  const columnWidths = getUsageTableColumnWidths(COLUMN_SIZING, scrollerWidth);
+  const tableMinWidth = columnWidths.reduce((sum, width) => sum + width, 0);
   const { data: stats, isLoading } = useModelStats(
     range,
     { appType, providerName, model },
@@ -62,12 +77,18 @@ export function ModelStatsTable({
 
   return (
     <div className="flex flex-col">
-      <div className={usageTable.scroller}>
-        {/* 和请求日志同一套列组与取宽：按内容取宽、至少铺满面板，放不下横向滚动 */}
+      <div ref={scrollerRef} className={usageTable.scroller}>
+        {/* 和请求日志同一套列组与取宽：数值列保持基准，名称按面板宽度伸缩 */}
         <table
-          className={cn(usageTable.table, "w-max min-w-full")}
+          className={cn(usageTable.table, "w-full table-fixed")}
+          style={{ minWidth: tableMinWidth }}
           aria-label={t("usage.modelStats")}
         >
+          <colgroup>
+            {columnWidths.map((width, index) => (
+              <col key={index} style={{ width }} />
+            ))}
+          </colgroup>
           <thead>
             <tr className={usageTable.headRow}>
               <SortableHeader sortKey="name" sort={sort} onSort={onSort}>
@@ -106,16 +127,26 @@ export function ModelStatsTable({
             ) : (
               pagination.pageRows.map((stat) => (
                 <tr key={stat.model} className={usageTable.row}>
-                  <td className={cn(usageTable.td, usageTable.mono)}>
-                    <span title={stat.model}>{stat.model}</span>
+                  <td
+                    className={cn(
+                      usageTable.td,
+                      usageTable.denseCell,
+                      usageTable.mono,
+                      "overflow-hidden",
+                    )}
+                  >
+                    <span className="block truncate" title={stat.model}>
+                      {stat.model}
+                    </span>
                   </td>
-                  <td className={usageTable.td}>
+                  <td className={cn(usageTable.td, usageTable.denseCell)}>
                     {fmtInt(stat.requestCount, locale)}
                   </td>
                   <td
                     className={cn(
                       usageTable.td,
-                      usageTable.groupGap,
+                      usageTable.denseCell,
+                      usageTable.denseGroupGap,
                       "font-medium",
                     )}
                     title={`${moneyTitle(stat.totalCost, 6)} · ${t("usage.avgCost")} ${money(stat.avgCostPerRequest, 4)}`}
@@ -123,7 +154,11 @@ export function ModelStatsTable({
                     {money(stat.totalCost, 2)}
                   </td>
                   <td
-                    className={cn(usageTable.td, usageTable.groupGap)}
+                    className={cn(
+                      usageTable.td,
+                      usageTable.denseCell,
+                      usageTable.denseGroupGap,
+                    )}
                     title={fmtInt(stat.totalTokens, locale)}
                   >
                     {tokens(stat.totalTokens, locale)}
