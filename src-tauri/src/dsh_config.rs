@@ -1051,7 +1051,7 @@ fn save_paths_and_commit<T>(
         return edit_files_and_commit(
             &existing,
             |texts| {
-                ensure_provider_copies_agree(&existing, authoritative, texts, id)?;
+                backup_diverged_provider_copies(&existing, authoritative, texts, id)?;
                 texts
                     .iter()
                     .zip(&existing)
@@ -1071,7 +1071,10 @@ fn save_paths_and_commit<T>(
             if create {
                 ensure_provider_key_is_free(paths, profile_texts, id)?;
             } else {
-                ensure_provider_copies_agree(paths, authoritative, profile_texts, id)?;
+                // The editor opened one profile, but saving is an explicit request to make this
+                // provider's settings apply everywhere. Reconcile stale copies instead of
+                // making the user hand-edit YAML first; keep each overwritten file recoverable.
+                backup_diverged_provider_copies(paths, authoritative, profile_texts, id)?;
             }
             let (credentials, native) = native_provider(id, &config, &texts[0])?;
             let mut next = vec![];
@@ -1256,56 +1259,56 @@ fn existing_provider_node(text: &str, id: &str) -> Result<Option<Yaml>, AppError
         .cloned())
 }
 
-/// Refuse to write when another profile holds a *different* version of the same provider.
+/// Keep a private copy of every profile that would lose a different version of the provider
+/// when an edit or deletion is propagated to all profiles. Returns whether anything needed repairing.
 ///
-/// CC Switch only knows the authoritative copy, so rewriting the others would silently discard
-/// whatever the user changed natively in DSH (a different endpoint, models or credential
-/// reference). Refuse instead, and name the profile that has to be reconciled.
-fn ensure_provider_copies_agree(
+/// Profiles can drift when DSH edits only its currently active profile. The user's save or
+/// delete is authoritative for this provider, so reconciliation proceeds automatically; the
+/// backups preserve a manual recovery path for the old native value. Synchronised saves create
+/// no backup files.
+fn backup_diverged_provider_copies(
     paths: &[PathBuf],
     authoritative: usize,
     texts: &[String],
     id: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let Some(source) = texts
         .get(authoritative)
         .map(|text| existing_provider_node(text, id))
         .transpose()?
         .flatten()
     else {
-        return Ok(());
+        return Ok(false);
     };
+    let mut repaired = false;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
     for (index, text) in texts.iter().enumerate() {
         if index == authoritative {
             continue;
         }
         if existing_provider_node(text, id)?.is_some_and(|copy| copy != source) {
-            return Err(diverged_provider_error(
-                id,
-                paths.get(index),
-                paths.get(authoritative),
+            let Some(path) = paths.get(index) else {
+                continue;
+            };
+            // Keep the complete native document, including its other entries and comments.
+            // The suffix is not a .yml file, so DSH never loads the recovery copy as a profile.
+            let backup = PathBuf::from(format!(
+                "{}.ccswitch-pre-repair-{stamp}-{id}.bak",
+                path.display()
             ));
+            atomic_write_private(&backup, text.as_bytes())?;
+            log::warn!(
+                "DeepSeek Harness: syncing divergent provider '{id}' in {}; previous profile saved to {}",
+                profile_name(path),
+                backup.display()
+            );
+            repaired = true;
         }
     }
-    Ok(())
-}
-
-fn diverged_provider_error(
-    id: &str,
-    other: Option<&PathBuf>,
-    source: Option<&PathBuf>,
-) -> AppError {
-    let other = other.map(|path| profile_name(path)).unwrap_or_default();
-    let source = source.map(|path| profile_name(path)).unwrap_or_default();
-    AppError::localized(
-        "dsh.provider_diverged",
-        format!(
-            "供应商 '{id}' 在 profile '{other}' 里的内容与 '{source}' 不同；CC Switch 只认得 '{source}' 的那份，改写会覆盖你在 DeepSeek Harness 里对 '{other}' 做的修改。请先在 DeepSeek Harness 里把两者改成一致，或手动编辑 profiles/{other}/cordis.patch.yml。"
-        ),
-        format!(
-            "Provider '{id}' differs between the '{other}' and '{source}' profiles; CC Switch only knows the '{source}' copy, so writing would discard your changes in '{other}'. Make them identical in DeepSeek Harness, or edit profiles/{other}/cordis.patch.yml directly."
-        ),
-    )
+    Ok(repaired)
 }
 
 /// Refuse to add a provider whose key is already used by any profile, naming which one.
@@ -3103,10 +3106,11 @@ mod tests {
         );
     }
 
-    /// 同名节点在别的 profile 里被原生改过时，改写会把那份修改静默抹掉：宁可拒绝并指名。
+    /// 同名节点在别的 profile 里被原生改过时，保存当前供应商会把它同步到所有 profile。
+    /// 被替换的旧版本保留在对应 profile 目录，可手工恢复。
     #[test]
     #[serial_test::serial]
-    fn editing_a_provider_is_refused_when_another_profile_differs() {
+    fn editing_a_provider_auto_repairs_diverged_profiles_and_keeps_a_backup() {
         let home = DshHome::new();
         let root = home.dir.path();
         init_profiles(root, &["web", "desktop"]);
@@ -3118,27 +3122,59 @@ mod tests {
             .unwrap()
             .replace("https://gateway.example/v1", "https://desktop.example/v1");
         fs::write(&desktop_path, &edited).unwrap();
-        let web_before = profile_text(root, "web").unwrap();
+        let backups = || -> Vec<PathBuf> {
+            fs::read_dir(root.join("profiles/desktop"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.contains(".ccswitch-pre-repair-"))
+                })
+                .collect()
+        };
+        // 正常同步写入不产生恢复文件。
+        assert!(backups().is_empty());
 
         let mut renamed = editor_config();
         renamed["name"] = json!("Renamed");
-        let error = set_provider("gateway", renamed).unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("desktop"), "{message}");
-        assert!(message.contains("gateway"), "{message}");
-        // 一个字节都没写
-        assert_eq!(profile_text(root, "desktop").unwrap(), edited);
-        assert_eq!(profile_text(root, "web").unwrap(), web_before);
+        set_provider("gateway", renamed.clone()).unwrap();
+
+        // 用户保存的那份成为共同配置；两个 profile 都得到新名称，差异已消除。
+        for name in ["web", "desktop"] {
+            let node = existing_provider_node(&profile_text(root, name).unwrap(), "gateway")
+                .unwrap()
+                .unwrap();
+            assert_eq!(node["displayName"], Yaml::from("Renamed"), "{name}");
+        }
+        assert_eq!(get_providers().unwrap()["gateway"]["name"], json!("Renamed"));
+        let saved_backups = backups();
+        assert_eq!(saved_backups.len(), 1);
+        // 恢复文件保存被覆盖前的完整原生文本，而不是覆盖后的内容。
+        assert_eq!(fs::read_to_string(&saved_backups[0]).unwrap(), edited);
+        assert!(saved_backups[0].to_string_lossy().contains("gateway"));
         assert!(!root.join("profiles/web/cordis.patch.yml.lock").exists());
+        assert!(!root.join("profiles/desktop/cordis.patch.yml.lock").exists());
 
-        // 删除同理：不能把 diverged 的那份一起删掉
-        let error = save_and_commit("gateway", None, false, || Ok(())).unwrap_err();
-        assert!(error.to_string().contains("desktop"));
-        assert_eq!(profile_text(root, "desktop").unwrap(), edited);
+        set_provider("gateway", renamed).unwrap();
+        assert_eq!(backups().len(), 1, "已同步的保存不应再产生备份");
 
-        // 把两边改回一致后照常可写
-        fs::write(&desktop_path, &web_before).unwrap();
-        set_provider("gateway", editor_config()).unwrap();
+        // 再次漂移后删除：所有 profile 都移除该供应商，被覆盖的桌面旧版本仍可恢复。
+        let desktop_now = profile_text(root, "desktop").unwrap().replace("Renamed", "Desktop Only");
+        fs::write(&desktop_path, &desktop_now).unwrap();
+        save_and_commit("gateway", None, false, || Ok(())).unwrap();
+        assert!(!existing_provider_node(&profile_text(root, "web").unwrap(), "gateway")
+            .unwrap()
+            .is_some());
+        assert!(!existing_provider_node(&profile_text(root, "desktop").unwrap(), "gateway")
+            .unwrap()
+            .is_some());
+        let after_delete = backups();
+        assert_eq!(after_delete.len(), 2);
+        assert!(after_delete
+            .iter()
+            .any(|path| fs::read_to_string(path).unwrap() == desktop_now));
     }
 
     /// 添加时若 key 已被别的 profile 占用，报错要指名是哪个 profile。

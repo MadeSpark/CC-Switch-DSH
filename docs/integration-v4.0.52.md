@@ -450,3 +450,30 @@ Combos 不是漏 key 或字体：`assetPresets` 在 zh、zh-TW、en、ja、ko、
 - 模型与供应商统计：950px 和 720px 均完整铺满无横向滚动；560px 时表格最小 616px，仅容器内滚动并截断长名称。视觉证据位于 `ccs/_layout-tests/usage-responsive/fixed-*.png` 与 `fixed-report.json`。
 - 全量 Vitest 仍有与本次无关的环境/UI 用例问题：CI Workflow 用例受 Windows 模拟 bash 与可执行路径影响；排除该文件后 399 个文件通过 392、七个未改动的 Apps/PiProviderForm/IconPicker 文件有 11 项超时。本次相关测试全部通过，未修改这些无关测试或生产模块。
 - 版本同步为 `4.0.52-dsh.6`，Windows MSI 数字版本 `4.0.52.6`。
+
+## 18. DSH 多 profile 供应商自动对齐与修复前备份（2026-12-29 追加，4.0.52-dsh.7）
+
+### 18.1 根因
+
+- 同一供应商由多个 DSH profile 共用时，原生 DSH 可能只修改当前 profile。实际故障中 web 与 desktop 的同一个 WorkBuddy 供应商仅 `contextWindow` 不同，编辑已有供应商却被「受保护副本冲突」拒绝，删除也无法执行。
+- 旧实现 `ensure_provider_copies_agree` / `diverged_provider_error` 为避免静默覆盖原生改动，只要发现同名节点的内容不一致就中止保存。安全性来自“不写”，代价是用户在 CC Switch 中无法用一次保存消除漂移。
+
+### 18.2 修复语义
+
+- 用户在 CC Switch 对已有供应商执行保存或删除时，以本次操作为准，自动把结果同步到所有受管 profile。`save_paths_and_commit` 的删除分支和更新分支改为先调用 `backup_diverged_provider_copies`，再照常执行原有提交；新建仍只检查供应商 ID 是否已被占用，不覆盖已有供应商。
+- 自动对齐前，逐个比较其他 profile 与权威副本的供应商节点（结构化 YAML 比较，不因空白或键顺序不同误判）。只对确实不一致且即将被覆盖的副本，用 `atomic_write_private` 把**修改前的完整原始 profile 文本**（包括其他条目、注释和格式）保存在该 profile 的 `cordis.patch.yml` 同目录：`cordis.patch.yml.ccswitch-pre-repair-<纳秒时间戳>-<供应商 ID>.bak`。后缀不是 `.yml`，DSH 不会把它当 profile 加载；日志记录 WARN 及恢复路径。
+- 已经一致的 profile 直接正常同步，不创建备份；重复保存同一个配置不产生新备份；恢复文件写入失败时中止本次保存，不覆盖其他 profile；其他 profile 的 YAML 无法解析时仍返回错误。此次不改 MCP、同步写入、数据库结构、路由或前端协议。
+
+### 18.3 回归验证
+
+- 回归用例 `dsh_config::tests::editing_a_provider_auto_repairs_diverged_profiles_and_keeps_a_backup` 覆盖：同步保存不产生备份 → 只改 desktop 的 endpoint 造成漂移 → 保存新名称成功、数据库及两个 profile 均为新名称、恰有一份备份且字节等于被替换的原生修改文本 → 再保存不新增备份 → 再次漂移后删除，两 profile 均移除供应商且新增备份保存被替换的 desktop 原文。
+- 既有回滚用例（另一 profile 含自定义标签语法错误时失败且全部文件保持原状）、重名供应商拒绝用例、MCP 写入用例保留。
+- Rust 实测：`cargo test --lib dsh_config::tests --offline --jobs 2 -- --test-threads=1` 退出 0，**52 passed / 0 failed / 0 ignored**（5529 filtered out）。新增自动修复备份用例与两条旧保护用例 `mcp_edit_is_refused_when_another_profile_differs`、`mcp_missing_from_web_still_rejects_divergent_existing_copies` 均通过；日志 `ccs/_mac-build/test-dsh7-autorepair.log`。
+
+### 18.4 原生构建、安装包与发行资产
+
+- Windows / Tauri 原生 release 构建成功（`Finished release profile [optimized] target(s) in 17m 56s`，日志 `ccs/_mac-build/tauri-build-dsh7.log`）。独立程序 59,817,984 字节，`FileVersion` / `ProductVersion` 均为 `4.0.52-dsh.7`，SHA-256 `664ba063caf6ce73f74e749bcd59a725ea5882432349859cbcbd7dbd6726c532`。
+- Windows MSI 数字版本 `4.0.52.7`，可由 Windows Installer 的 `ProductVersion` 属性读出；管理式解包退出码 0。包内程序保留 Tauri 的 MSI 运行时标记（SHA-256 `908eb9537116b4608769dac345c89c1bf3f653016a6547b3d78d7d1d82adc9ea`），因此与免标记独立程序不同属预期，二者版本均为 `4.0.52-dsh.7`。便携 ZIP 的 CRC 校验通过，解出的可执行文件与独立程序哈希一致。
+- macOS Apple Silicon 原生 release 构建及 app / ZIP / DMG 打包成功。app 的 `CFBundleShortVersionString` 与 `CFBundleVersion` 均为 `4.0.52-dsh.7`，可执行文件为 `Mach-O 64-bit executable arm64`；ad-hoc 签名通过 `codesign --verify --deep --strict`，ZIP 通过 `unzip -tq`，DMG 通过 `hdiutil verify`。
+- 已备份原已安装 dsh.6 到 `ccs/_deploy-backups/pre-dsh7-20261229/cc-switch.exe.4.0.52-dsh.6.bak`，停用旧实例后替换 `D:/Tools/CCSwitch/cc-switch.exe`，复算 SHA-256 与新独立程序一致。新实例启动日志出现 `=== CC Switch v4.0.52-dsh.7 started ===`；从该标记起的启动会话无 WARN / ERROR / panic，数据库 `PRAGMA quick_check` 返回 `ok`，供应商 43 条。
+- 源提交、轻量标签 `v4.0.52-dsh.7` 与 GitHub Release 的 Windows / macOS 资产、SHA-256 清单使用相同版本。个人构建未做 Windows 商业代码签名，macOS 仅 ad-hoc 签名且未公证。
